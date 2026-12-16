@@ -26,6 +26,36 @@ class FrameJob:
 
 
 @dataclass(frozen=True, slots=True)
+class DetectedObject:
+    """正向图像中的归一化检测框（左、上、右、下），distance_meters 仅在有可信测距时填写。"""
+
+    label: str
+    confidence: float
+    bbox: tuple[float, float, float, float]
+    direction: str
+    distance_meters: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class BlindRoadAssessment:
+    """盲道分割状态：未检测到或不可用时方向必须为 unknown、占用为 None。"""
+
+    status: str = "unavailable"
+    direction: str = "unknown"
+    blocked: bool | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SpeechCandidate:
+    """服务端生成的候选语音提醒；客户端播报前仍需做本地 TTL 与静音检查。"""
+
+    code: str
+    text: str
+    priority: str
+    dedup_key: str
+
+
+@dataclass(frozen=True, slots=True)
 class VisionResult:
     """单帧推理与后处理的领域输出；预留能力状态、模型版本与来源字段以便端云演进。"""
 
@@ -35,6 +65,9 @@ class VisionResult:
     capabilities: dict[str, bool] = field(default_factory=dict)
     model_versions: dict[str, str] = field(default_factory=dict)
     source: str = "cloud"
+    detections: tuple[DetectedObject, ...] = ()
+    blind_road: BlindRoadAssessment = field(default_factory=BlindRoadAssessment)
+    speech: SpeechCandidate | None = None
 
 
 @dataclass(frozen=True, slots=True)

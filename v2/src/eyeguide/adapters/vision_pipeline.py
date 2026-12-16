@@ -1,0 +1,254 @@
+"""P3 受控推理组合管道与可选 YOLO 适配器：支持能力降级、模型版本登记与并发配额。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+import threading
+from typing import Protocol
+
+from eyeguide.domain.risk_policy import direction_from_bbox
+from eyeguide.domain.session import BlindRoadAssessment, DetectedObject, VisionResult
+
+
+@dataclass(frozen=True, slots=True)
+class ModelInfo:
+    name: str
+    version: str
+    available: bool
+    detail: str = ""
+
+
+class ObstacleDetector(Protocol):
+    @property
+    def model_info(self) -> ModelInfo: ...
+
+    def detect(self, image_bytes: bytes) -> list[DetectedObject]: ...
+
+
+class DepthEstimator(Protocol):
+    @property
+    def model_info(self) -> ModelInfo: ...
+
+    def estimate_distances(
+        self, image_bytes: bytes, detections: list[DetectedObject]
+    ) -> list[DetectedObject]: ...
+
+
+class BlindRoadSegmenter(Protocol):
+    @property
+    def model_info(self) -> ModelInfo: ...
+
+    def segment(self, image_bytes: bytes) -> BlindRoadAssessment: ...
+
+
+class CompositeVisionPipeline:
+    """无状态多模型组合执行器：可被多会话共享，通过有界信号量限制并发推理配额。"""
+
+    def __init__(
+        self,
+        *,
+        obstacle_detector: ObstacleDetector | None = None,
+        depth_estimator: DepthEstimator | None = None,
+        blind_road_segmenter: BlindRoadSegmenter | None = None,
+        max_concurrency: int = 2,
+        acquire_timeout_s: float = 0.25,
+    ) -> None:
+        self._obstacle = obstacle_detector
+        self._depth = depth_estimator
+        self._blind_road = blind_road_segmenter
+        self._semaphore = threading.BoundedSemaphore(max(1, max_concurrency))
+        self._acquire_timeout_s = acquire_timeout_s
+
+    def capabilities_snapshot(self) -> dict[str, bool]:
+        return {
+            "obstacles": self._obstacle is not None and self._obstacle.model_info.available,
+            "depth": self._depth is not None and self._depth.model_info.available,
+            "blind_road": self._blind_road is not None and self._blind_road.model_info.available,
+        }
+
+    def model_versions_snapshot(self) -> dict[str, str]:
+        versions: dict[str, str] = {"backend": "real"}
+        if self._obstacle is not None:
+            versions["obstacles"] = f"{self._obstacle.model_info.name}:{self._obstacle.model_info.version}"
+        if self._depth is not None:
+            versions["depth"] = f"{self._depth.model_info.name}:{self._depth.model_info.version}"
+        if self._blind_road is not None:
+            versions["blind_road"] = f"{self._blind_road.model_info.name}:{self._blind_road.model_info.version}"
+        return versions
+
+    def analyze(self, image_bytes: bytes) -> VisionResult:
+        caps = self.capabilities_snapshot()
+        versions = self.model_versions_snapshot()
+
+        if not caps["obstacles"] and not caps["blind_road"]:
+            return VisionResult(
+                hazard_level="unknown",
+                hazard_summary="感知模型均不可用",
+                status="unavailable",
+                capabilities=caps,
+                model_versions=versions,
+                source="cloud",
+            )
+
+        acquired = self._semaphore.acquire(timeout=self._acquire_timeout_s)
+        if not acquired:
+            return VisionResult(
+                hazard_level="unknown",
+                hazard_summary="推理资源繁忙，本帧跳过",
+                status="unavailable",
+                capabilities=caps,
+                model_versions=versions,
+                source="cloud",
+            )
+
+        try:
+            detections: list[DetectedObject] = []
+            runtime_caps = dict(caps)
+
+            if self._obstacle is not None and runtime_caps["obstacles"]:
+                try:
+                    detections = self._obstacle.detect(image_bytes)
+                except Exception:
+                    runtime_caps["obstacles"] = False
+
+            if self._depth is not None and runtime_caps["depth"] and detections:
+                try:
+                    detections = self._depth.estimate_distances(image_bytes, detections)
+                except Exception:
+                    runtime_caps["depth"] = False
+
+            blind_road = BlindRoadAssessment(status="unavailable", direction="unknown", blocked=None)
+            if self._blind_road is not None and runtime_caps["blind_road"]:
+                try:
+                    blind_road = self._blind_road.segment(image_bytes)
+                except Exception:
+                    runtime_caps["blind_road"] = False
+                    blind_road = BlindRoadAssessment(status="unavailable", direction="unknown", blocked=None)
+
+            if not runtime_caps["obstacles"] and not runtime_caps["blind_road"]:
+                return VisionResult(
+                    hazard_level="unknown",
+                    hazard_summary="感知模型执行失败",
+                    status="unavailable",
+                    capabilities=runtime_caps,
+                    model_versions=versions,
+                    source="cloud",
+                )
+
+            return VisionResult(
+                hazard_level="none",
+                hazard_summary="推理完成，等待风险评估",
+                status="ok",
+                capabilities=runtime_caps,
+                model_versions=versions,
+                source="cloud",
+                detections=tuple(detections),
+                blind_road=blind_road,
+            )
+        finally:
+            self._semaphore.release()
+
+
+class YoloObstacleDetector:
+    """可选真实 YOLO 检测适配器：延迟导入 AI 依赖，权重或依赖缺失时优雅降级。"""
+
+    def __init__(
+        self,
+        model_path: str | Path,
+        *,
+        version: str = "unknown",
+        confidence_threshold: float = 0.45,
+        imgsz: int = 320,
+    ) -> None:
+        self._model_path = Path(model_path)
+        self._conf = confidence_threshold
+        self._imgsz = imgsz
+        self._model = None
+        self._cv2 = None
+        self._np = None
+        self._info = ModelInfo(
+            name=self._model_path.name,
+            version=version,
+            available=False,
+            detail="not_loaded",
+        )
+        self._try_load()
+
+    def _try_load(self) -> None:
+        if not self._model_path.exists():
+            self._info = ModelInfo(
+                name=self._model_path.name,
+                version=self._info.version,
+                available=False,
+                detail="weights_not_found",
+            )
+            return
+        try:
+            import cv2  # type: ignore[import-not-found]
+            import numpy as np  # type: ignore[import-not-found]
+            from ultralytics import YOLO  # type: ignore[import-not-found]
+
+            self._cv2 = cv2
+            self._np = np
+            self._model = YOLO(str(self._model_path))
+            self._info = ModelInfo(
+                name=self._model_path.name,
+                version=self._info.version,
+                available=True,
+                detail="loaded",
+            )
+        except Exception as exc:
+            self._info = ModelInfo(
+                name=self._model_path.name,
+                version=self._info.version,
+                available=False,
+                detail=f"load_failed:{type(exc).__name__}",
+            )
+
+    @property
+    def model_info(self) -> ModelInfo:
+        return self._info
+
+    def detect(self, image_bytes: bytes) -> list[DetectedObject]:
+        if not self._info.available or self._model is None or self._cv2 is None or self._np is None:
+            raise RuntimeError("YOLO detector is not available")
+        buf = self._np.frombuffer(image_bytes, dtype=self._np.uint8)
+        frame = self._cv2.imdecode(buf, self._cv2.IMREAD_COLOR)
+        if frame is None:
+            raise ValueError("Failed to decode image bytes")
+        height, width = frame.shape[:2]
+        if width <= 0 or height <= 0:
+            raise ValueError("Invalid image dimensions")
+
+        result = self._model.predict(
+            source=frame,
+            conf=self._conf,
+            imgsz=self._imgsz,
+            verbose=False,
+        )[0]
+
+        detections: list[DetectedObject] = []
+        names = result.names
+        for box in result.boxes:
+            x1, y1, x2, y2 = [float(v) for v in box.xyxy[0].tolist()]
+            left = max(0.0, min(1.0, x1 / width))
+            top = max(0.0, min(1.0, y1 / height))
+            right = max(0.0, min(1.0, x2 / width))
+            bottom = max(0.0, min(1.0, y2 / height))
+            if left >= right or top >= bottom:
+                continue
+            cls_idx = int(box.cls[0].item())
+            label = str(names.get(cls_idx, cls_idx)) if isinstance(names, dict) else str(names[cls_idx])
+            conf = max(0.0, min(1.0, float(box.conf[0].item())))
+            bbox = (round(left, 4), round(top, 4), round(right, 4), round(bottom, 4))
+            detections.append(
+                DetectedObject(
+                    label=label[:64],
+                    confidence=round(conf, 4),
+                    bbox=bbox,
+                    direction=direction_from_bbox(bbox),
+                    distance_meters=None,
+                )
+            )
+        return detections
