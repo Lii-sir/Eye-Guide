@@ -1,21 +1,40 @@
+"""进程内的原型会话登记；代次用于区分运行实例，不是访问凭据。"""
+
 from __future__ import annotations
 
 from collections.abc import Callable
 
 from eyeguide.ports.clock import Clock
-from eyeguide.ports.vision import VisionPipeline
-from eyeguide.runtime.session_runtime import SendMessage, SessionRuntime
+from eyeguide.ports.vision import SessionPostProcessor, VisionPipeline
+from eyeguide.runtime.session_runtime import ErrorFormatter, ResultFormatter, SendMessage, SessionRuntime
 
 
 class SessionManager:
-    def __init__(self, pipeline_factory: Callable[[], VisionPipeline], clock: Clock) -> None:
+    """统一创建和清理会话；真正的用户/设备归属验证由上层业务服务负责。"""
+
+    def __init__(
+        self,
+        pipeline_factory: Callable[[], VisionPipeline],
+        clock: Clock,
+        post_processor_factory: Callable[[], SessionPostProcessor] | None = None,
+    ) -> None:
         self._pipeline_factory = pipeline_factory
+        self._post_processor_factory = post_processor_factory
         self._clock = clock
         self._generation = 0
         self._sessions: dict[int, SessionRuntime] = {}
 
-    def create(self, session_id: str, send: SendMessage) -> SessionRuntime:
+    def create(
+        self,
+        session_id: str,
+        send: SendMessage,
+        *,
+        format_result: ResultFormatter | None = None,
+        format_error: ErrorFormatter | None = None,
+    ) -> SessionRuntime:
+        # 每次创建分配独立代次和每会话后处理器；不把上一条连接的运行状态交给新连接。
         self._generation += 1
+        post_processor = self._post_processor_factory() if self._post_processor_factory is not None else None
         runtime = SessionRuntime(
             session_id,
             self._generation,
@@ -23,15 +42,20 @@ class SessionManager:
             self._clock,
             send,
             self._on_stopped,
+            post_processor=post_processor,
+            format_result=format_result,
+            format_error=format_error,
         )
         self._sessions[runtime.generation] = runtime
         return runtime
 
     def _on_stopped(self, session_id: str, generation: int) -> None:
+        # 只清理匹配实例，避免旧任务的结束回调影响其他代次。
         runtime = self._sessions.get(generation)
         if runtime is not None and runtime.session_id == session_id:
             del self._sessions[generation]
 
     @property
     def active_count(self) -> int:
+        """统计尚未释放的运行实例，因此也包含正在停止的会话。"""
         return len(self._sessions)

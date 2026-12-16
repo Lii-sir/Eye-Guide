@@ -1,3 +1,5 @@
+"""2.0 协议模型与业务约束；用户/设备接口已接入新入口，其余契约分步实现。"""
+
 from __future__ import annotations
 
 from typing import Annotated, Literal, Union
@@ -7,6 +9,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel, mod
 
 
 ProtocolVersion = Literal["2.0"]
+# 限制在常见 JSON 消费端可精确表示的整数范围，避免序号在跨端传输中失真。
 SequenceNumber = Annotated[int, Field(ge=0, le=9_007_199_254_740_991, strict=True)]
 ElapsedMilliseconds = Annotated[float, Field(ge=0)]
 Direction = Literal["left", "center", "right", "unknown"]
@@ -19,6 +22,7 @@ EndReason = Literal[
 
 
 class ContractModel(BaseModel):
+    # 拒绝未约定字段和 NaN/Infinity；字段校验本身不等于已经实现身份与归属验证。
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, str_strip_whitespace=True)
 
 
@@ -28,6 +32,7 @@ class UserView(ContractModel):
 
 
 class RegisterDevice(ContractModel):
+    # 安装 ID 是客户端生成的普通标识，不是设备硬件编号或访问凭证。
     installation_id: UUID
     label: str = Field(min_length=1, max_length=64)
     app_version: str = Field(min_length=1, max_length=32)
@@ -35,6 +40,7 @@ class RegisterDevice(ContractModel):
 
 
 class DeviceView(ContractModel):
+    # user_id 只出现在服务端响应，不能由注册请求自行指定归属。
     device_id: UUID
     user_id: UUID
     state: Literal["active", "revoked"]
@@ -47,6 +53,7 @@ class SettingsValues(ContractModel):
 
 
 class SettingsUpdate(ContractModel):
+    # 提交客户端上次读取的版本；实际数据库比较与冲突处理在 P1 实现。
     expected_revision: int = Field(ge=0, strict=True)
     values: SettingsValues
 
@@ -58,6 +65,7 @@ class SettingsView(ContractModel):
 
 
 class CreateSession(ContractModel):
+    # 创建请求不接收 user_id；后续处理器必须从已验证身份确定 owner。
     device_id: UUID
     protocol_version: ProtocolVersion
 
@@ -79,6 +87,7 @@ class SessionView(ContractModel):
 
     @model_validator(mode="after")
     def validate_terminal_state(self) -> SessionView:
+        """终态必须提供结束时间与原因，运行中不能提前填入结束信息。"""
         terminal = self.state in ("ended", "interrupted")
         if terminal and (self.ended_at is None or self.end_reason is None):
             raise ValueError("terminal sessions require ended_at and end_reason")
@@ -118,6 +127,7 @@ class ErrorResponse(ContractModel):
 
 
 class MessageEnvelope(ContractModel):
+    # 标识用于匹配当前流；服务端仍须验证它们与握手路径及所属用户一致。
     protocol_version: ProtocolVersion
     session_id: UUID
     connection_id: UUID
@@ -127,6 +137,7 @@ class MessageEnvelope(ContractModel):
 class FrameMessage(MessageEnvelope):
     type: Literal["sensor.frame"]
     frame_id: UUID
+    # Android 本机单调时钟的采集毫秒数，服务端原样回传，不与服务器墙钟相减。
     captured_elapsed_ms: ElapsedMilliseconds
     width: int = Field(gt=0, le=8192, strict=True)
     height: int = Field(gt=0, le=8192, strict=True)
@@ -144,6 +155,7 @@ class StopMessage(MessageEnvelope):
 
 
 class SessionLimits(ContractModel):
+    # 限制由服务端下发；字段取值边界不是已经测出的性能或部署容量保证。
     max_frame_bytes: int = Field(gt=0, le=3_000_000, strict=True)
     max_width: int = Field(gt=0, le=8192, strict=True)
     max_height: int = Field(gt=0, le=8192, strict=True)
@@ -155,6 +167,7 @@ class SessionLimits(ContractModel):
 
     @model_validator(mode="after")
     def validate_heartbeat(self) -> SessionLimits:
+        """租约至少覆盖一次心跳间隔，避免正常客户端尚未发心跳就被判超时。"""
         if self.idle_timeout_ms <= self.heartbeat_interval_ms:
             raise ValueError("idle timeout must exceed heartbeat interval")
         return self
@@ -175,6 +188,7 @@ class ReadyMessage(MessageEnvelope):
 
 
 class FrameAccepted(MessageEnvelope):
+    # accepted 仅确认接收；等待帧仍可能被新帧覆盖，不保证一定产生 result。
     type: Literal["frame.accepted"]
     frame_id: UUID
     replaced_frame_id: UUID | None = None
@@ -188,6 +202,7 @@ class FrameDropped(MessageEnvelope):
 
     @model_validator(mode="after")
     def validate_replacement(self) -> FrameDropped:
+        """只有被新帧覆盖时才携带替代帧 ID，其他丢弃原因不得冒用此字段。"""
         if (self.reason == "replaced_by_newer_frame") != (self.replacement_frame_id is not None):
             raise ValueError("replacement id must match the drop reason")
         return self
@@ -197,6 +212,7 @@ NormalizedCoordinate = Annotated[float, Field(ge=0, le=1)]
 
 
 class Detection(ContractModel):
+    # bbox 为正向图像中的归一化坐标，顺序是左、上、右、下，不是屏幕像素。
     label: str = Field(min_length=1, max_length=64)
     confidence: float = Field(ge=0, le=1)
     bbox: tuple[NormalizedCoordinate, NormalizedCoordinate, NormalizedCoordinate, NormalizedCoordinate]
@@ -212,6 +228,7 @@ class Detection(ContractModel):
 
 
 class BlindRoad(ContractModel):
+    # 同时写入导出的 Schema，使非 Python 客户端也能校验“未知不等于未占用”。
     model_config = ConfigDict(json_schema_extra={
         "if": {"properties": {"status": {"enum": ["not_detected", "unavailable"]}}},
         "then": {"properties": {"direction": {"const": "unknown"}, "blocked": {"type": "null"}}},
@@ -229,6 +246,7 @@ class BlindRoad(ContractModel):
 
 
 class SpeechDirective(ContractModel):
+    # 只是候选提醒；手机播放前还要检查当前会话、结果年龄、静音和去重状态。
     code: str = Field(min_length=1, max_length=64)
     text: str = Field(min_length=1, max_length=256)
     priority: Literal["normal", "urgent"]
@@ -236,6 +254,7 @@ class SpeechDirective(ContractModel):
 
 
 class FrameResult(MessageEnvelope):
+    # 关键规则既写入 JSON Schema，也由下面的 Python 校验器保证，便于两端一致验证。
     model_config = ConfigDict(json_schema_extra={
         "allOf": [
             {
@@ -261,6 +280,7 @@ class FrameResult(MessageEnvelope):
 
     @model_validator(mode="after")
     def validate_speech(self) -> FrameResult:
+        """阻止无效结果请求播报，并防止把分析不可用写成已评估的风险结论。"""
         if self.status != "ok" and self.speech is not None:
             raise ValueError("invalid or expired results cannot request speech")
         if self.status == "unavailable" and self.hazard_level != "unknown":
@@ -287,6 +307,7 @@ class ErrorMessage(MessageEnvelope):
 class ClientMessage(RootModel[Annotated[
     Union[FrameMessage, PingMessage, StopMessage], Field(discriminator="type")
 ]]):
+    # 根据 type 选择消息模型；这是解析规则，不是 WebSocket 业务分发器。
     pass
 
 

@@ -1,3 +1,5 @@
+"""验证协议结构与关键约束，不代替真实鉴权、接口处理和 Android 真机测试。"""
+
 import copy
 import json
 from pathlib import Path
@@ -27,6 +29,7 @@ class ContractTests(unittest.TestCase):
                 Draft202012Validator(schema, format_checker=FormatChecker()).validate(example["value"])
 
     def test_websocket_examples_match_both_consumers(self) -> None:
+        # 同一组样例分别交给 Python 模型与 JSON Schema，防止两种消费方式规则漂移。
         for group, model, schema_name in (
             ("client_messages", models.ClientMessage, "client-message.schema.json"),
             ("server_messages", models.ServerMessage, "server-message.schema.json"),
@@ -40,6 +43,7 @@ class ContractTests(unittest.TestCase):
                     validator.validate(message)
 
     def test_untrusted_ownership_and_credentials_are_not_request_fields(self) -> None:
+        # 这里只证明请求不能注入 owner 等字段，尚不证明服务端已实现访问控制。
         request = copy.deepcopy(self.examples["http_models"][5]["value"])
         for name in ("user_id", "access_token", "model_path"):
             with self.subTest(name=name), self.assertRaises(ValidationError):
@@ -124,6 +128,7 @@ class ContractTests(unittest.TestCase):
                             for parameter in creation["parameters"]))
 
     def test_exported_files_are_current(self) -> None:
+        # 审查生成文件时，应能从模型和样例源码完整复现，不能单独手改 JSON。
         contract_dir = Path(__file__).resolve().parents[1] / "contracts"
         for name, document in self.documents.items():
             with self.subTest(name=name):

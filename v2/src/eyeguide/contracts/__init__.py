@@ -1,1 +1,1 @@
-"""Versioned contract definitions; production handlers are implemented separately."""
+"""版本化协议定义；生产接口处理器在后续阶段独立实现。"""

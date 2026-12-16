@@ -1,3 +1,5 @@
+"""本地 Fake API 原型：验证帧流与可选 SQLite，尚未实现 P0 的公网鉴权接口。"""
+
 from __future__ import annotations
 
 import asyncio
@@ -26,6 +28,7 @@ MAX_FRAME_BYTES = 3_000_000
 
 
 class ClientEnvelope(BaseModel):
+    # 沿用 V1 消息外层用于原型回归；P0 的 2.0 消息定义在 contracts/models.py。
     type: str
     device_id: str = Field(min_length=1)
     seq: int = Field(ge=0)
@@ -70,6 +73,7 @@ def error_message(code: str, message: str, seq: int | None = None) -> dict[str, 
 
 
 def is_local_client(host: str | None) -> bool:
+    """当前原型只接受回环来源；testclient 是 ASGI 测试注入的客户端标识。"""
     if host == "testclient":
         return True
     try:
@@ -79,6 +83,7 @@ def is_local_client(host: str | None) -> bool:
 
 
 def decode_frame(payload: FramePayload) -> bytes:
+    """只解码 Base64 并限制字节数；Fake 不做真实图片解码或模型识别。"""
     raw = payload.image_b64 or payload.image
     if not raw:
         raise ValueError("image_b64 is required")
@@ -87,6 +92,7 @@ def decode_frame(payload: FramePayload) -> bytes:
         if len(parts) != 2:
             raise ValueError("invalid data URL")
         raw = parts[1]
+    # 先检查编码长度，避免为明显超限的输入分配解码后的字节缓冲区。
     if len(raw) > MAX_FRAME_BYTES * 4 // 3 + 8:
         raise ValueError("image is too large")
     try:
@@ -101,6 +107,7 @@ def decode_frame(payload: FramePayload) -> bytes:
 
 
 def create_app(manager: SessionManager | None = None, store: SqliteStore | None = None) -> FastAPI:
+    """装配本地验证入口；注入 manager/store，便于隔离测试和故障注入。"""
     clock = SystemClock()
     session_manager = manager or SessionManager(FakeVisionPipeline, clock)
     session_service = SessionService(clock)
@@ -111,6 +118,7 @@ def create_app(manager: SessionManager | None = None, store: SqliteStore | None 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         yield
+        # 摘要写入可能仍在进行；这里只做有界等待，不承诺所有写入一定完成。
         if finalizers:
             await asyncio.wait(finalizers, timeout=5)
 
@@ -150,6 +158,7 @@ def create_app(manager: SessionManager | None = None, store: SqliteStore | None 
             return await asyncio.to_thread(
                 store.save_settings, update.expected_revision, update.payload.model_dump()
             )
+        # 版本冲突和存储失败都不能按“保存成功”响应。
         except RevisionConflict as exc:
             raise HTTPException(409, "settings revision conflict") from exc
         except sqlite3.Error as exc:
@@ -173,6 +182,7 @@ def create_app(manager: SessionManager | None = None, store: SqliteStore | None 
             return
         session_id = str(uuid.uuid4())
         if store is not None:
+            # 开启持久化模式时，先保存启动记录；失败则拒绝创建这条实时连接。
             try:
                 await asyncio.to_thread(store.start_session, session_id)
             except sqlite3.Error:
@@ -184,6 +194,7 @@ def create_app(manager: SessionManager | None = None, store: SqliteStore | None 
         connected = True
 
         async def send(message: dict[str, Any]) -> None:
+            # 接收循环与后台帧任务共用此出口，串行发送并抑制断连后的发送。
             async with send_lock:
                 if connected:
                     await websocket.send_json(message)
@@ -224,6 +235,7 @@ def create_app(manager: SessionManager | None = None, store: SqliteStore | None 
                     except ValidationError:
                         await send(error_message("BAD_FRAME_PAYLOAD", "invalid frame payload", envelope.seq))
                         continue
+                    # 兼容原型协议：外层 ts 为秒，client_ts 为毫秒，不可直接混用。
                     client_ts_ms = payload.client_ts if payload.client_ts is not None else envelope.ts * 1000.0
                     if not math.isfinite(client_ts_ms):
                         await send(error_message("BAD_FRAME_PAYLOAD", "client_ts must be finite", envelope.seq))
@@ -250,6 +262,7 @@ def create_app(manager: SessionManager | None = None, store: SqliteStore | None 
                             "reason": "replaced_by_newer_frame",
                             "replacement_frame_id": accepted.job.frame_id,
                         }, envelope.seq))
+                    # 回执处理后再唤醒空闲 worker；执行中的推理不会被新帧强行取消。
                     runtime.wake()
                 elif envelope.type == "session.stop":
                     stopped = await runtime.stop()
@@ -262,12 +275,14 @@ def create_app(manager: SessionManager | None = None, store: SqliteStore | None 
         except WebSocketDisconnect:
             pass
         finally:
+            # 先阻止结果发送，再通知运行时停止，避免迟到结果继续写入旧连接。
             connected = False
             stopped = await runtime.stop()
             if store is not None:
                 async def finish_summary() -> None:
                     try:
                         if not stopped:
+                            # 停止等待超时不等于推理已结束，等实际完成后再收集最终计数。
                             await runtime.wait_stopped()
                         await asyncio.to_thread(
                             store.finish_session,
@@ -287,5 +302,6 @@ def create_app(manager: SessionManager | None = None, store: SqliteStore | None 
     return app
 
 
+# 未配置数据库时仅运行 Fake 实时链路；设置和历史查询会明确返回不可用。
 database_path = os.environ.get("EYEGUIDE_V2_DB")
 app = create_app(store=SqliteStore(Path(database_path)) if database_path else None)

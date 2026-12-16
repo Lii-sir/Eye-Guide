@@ -1,0 +1,222 @@
+"""PostgreSQL 身份仓储；SQLite 分支只用于无需外部服务的开发回归。"""
+
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from typing import Iterator
+from uuid import UUID, uuid4
+
+from sqlalchemy import create_engine, event, select, text
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.orm import Session, sessionmaker
+
+from eyeguide.adapters.identity_models import (
+    AssistSessionRecord,
+    DeviceRecord,
+    UserRecord,
+    UserSettingsRecord,
+)
+from eyeguide.domain.identity import Device, IdentityError, User, VerifiedIdentity
+
+
+SCHEMA_REVISION = "0002_settings_sessions"
+
+
+class SqlIdentityRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+        dialect = session.get_bind().dialect.name
+        self._insert = postgres_insert if dialect == "postgresql" else sqlite_insert
+
+    def get_or_create_user(self, identity: VerifiedIdentity) -> User:
+        self._session.execute(self._insert(UserRecord).values(
+            id=uuid4(), issuer=identity.issuer, subject=identity.subject,
+            state="active", created_at=datetime.now(timezone.utc),
+        ).on_conflict_do_nothing(index_elements=["issuer", "subject"]))
+        # PostgreSQL 中按用户先加锁，再处理设备，串行化同一用户的注册/撤销操作。
+        record = self._session.scalar(select(UserRecord).where(
+            UserRecord.issuer == identity.issuer, UserRecord.subject == identity.subject
+        ).with_for_update())
+        return User(record.id, record.state)
+
+    @staticmethod
+    def _device(record: DeviceRecord) -> Device:
+        return Device(record.id, record.user_id, record.state, record.revoked_at)
+
+    def register_device(self, user_id: UUID, installation_id: UUID, label: str, app_version: str) -> Device:
+        self._session.execute(self._insert(DeviceRecord).values(
+            id=uuid4(), user_id=user_id, installation_id=installation_id, label=label,
+            app_version=app_version, platform="android", state="active",
+            created_at=datetime.now(timezone.utc), revoked_at=None,
+        ).on_conflict_do_nothing(index_elements=["user_id", "installation_id"]))
+        record = self._session.scalar(select(DeviceRecord).where(
+            DeviceRecord.user_id == user_id, DeviceRecord.installation_id == installation_id
+        ).with_for_update())
+        if record.state == "active":
+            record.label = label
+            record.app_version = app_version
+        return self._device(record)
+
+    def get_owned_device(self, user_id: UUID, device_id: UUID) -> Device | None:
+        record = self._session.scalar(select(DeviceRecord).where(
+            DeviceRecord.id == device_id, DeviceRecord.user_id == user_id
+        ).with_for_update())
+        return None if record is None else self._device(record)
+
+    def revoke_device(self, user_id: UUID, device_id: UUID) -> Device:
+        record = self._session.scalar(select(DeviceRecord).where(
+            DeviceRecord.id == device_id, DeviceRecord.user_id == user_id
+        ).with_for_update())
+        record.state = "revoked"
+        record.revoked_at = datetime.now(timezone.utc)
+        return self._device(record)
+
+    def get_settings(self, user_id: UUID) -> UserSettingsRecord | None:
+        return self._session.scalar(
+            select(UserSettingsRecord).where(UserSettingsRecord.user_id == user_id)
+        )
+
+    def save_settings(
+        self,
+        user_id: UUID,
+        expected_revision: int,
+        speech_enabled: bool,
+        speech_rate: float,
+        reminder_detail: str,
+    ) -> UserSettingsRecord:
+        record = self._session.scalar(
+            select(UserSettingsRecord)
+            .where(UserSettingsRecord.user_id == user_id)
+            .with_for_update()
+        )
+        now = datetime.now(timezone.utc)
+        if record is None:
+            if expected_revision != 0:
+                raise IdentityError("REVISION_CONFLICT", "偏好版本冲突")
+            record = UserSettingsRecord(
+                user_id=user_id,
+                schema_version=1,
+                revision=1,
+                speech_enabled=speech_enabled,
+                speech_rate=speech_rate,
+                reminder_detail=reminder_detail,
+                updated_at=now,
+            )
+            self._session.add(record)
+            self._session.flush()
+            return record
+        if record.revision != expected_revision:
+            raise IdentityError("REVISION_CONFLICT", "偏好版本冲突")
+        record.revision += 1
+        record.speech_enabled = speech_enabled
+        record.speech_rate = speech_rate
+        record.reminder_detail = reminder_detail
+        record.updated_at = now
+        self._session.flush()
+        return record
+
+    def create_assist_session(self, user_id: UUID, device_id: UUID) -> AssistSessionRecord:
+        record = AssistSessionRecord(
+            id=uuid4(),
+            user_id=user_id,
+            device_id=device_id,
+            state="created",
+            started_at=datetime.now(timezone.utc),
+            ended_at=None,
+            end_reason=None,
+            frames_received=0,
+            frames_processed=0,
+            frames_dropped=0,
+        )
+        self._session.add(record)
+        self._session.flush()
+        return record
+
+    def get_assist_session(self, user_id: UUID, session_id: UUID) -> AssistSessionRecord | None:
+        return self._session.scalar(
+            select(AssistSessionRecord).where(
+                AssistSessionRecord.id == session_id,
+                AssistSessionRecord.user_id == user_id,
+            )
+        )
+
+    def list_assist_sessions(self, user_id: UUID, limit: int = 50) -> list[AssistSessionRecord]:
+        return list(
+            self._session.scalars(
+                select(AssistSessionRecord)
+                .where(AssistSessionRecord.user_id == user_id)
+                .order_by(AssistSessionRecord.started_at.desc())
+                .limit(limit)
+            )
+        )
+
+    def mark_assist_session_active(self, user_id: UUID, session_id: UUID) -> AssistSessionRecord | None:
+        record = self._session.scalar(
+            select(AssistSessionRecord)
+            .where(AssistSessionRecord.id == session_id, AssistSessionRecord.user_id == user_id)
+            .with_for_update()
+        )
+        if record is None or record.state in ("ended", "interrupted"):
+            return record
+        record.state = "active"
+        self._session.flush()
+        return record
+
+    def finish_assist_session(
+        self,
+        user_id: UUID,
+        session_id: UUID,
+        state: str,
+        end_reason: str,
+        frames_received: int,
+        frames_processed: int,
+        frames_dropped: int,
+    ) -> AssistSessionRecord | None:
+        record = self._session.scalar(
+            select(AssistSessionRecord)
+            .where(AssistSessionRecord.id == session_id, AssistSessionRecord.user_id == user_id)
+            .with_for_update()
+        )
+        if record is None:
+            return None
+        if record.state in ("ended", "interrupted"):
+            return record
+        record.state = state
+        record.ended_at = datetime.now(timezone.utc)
+        record.end_reason = end_reason
+        record.frames_received = frames_received
+        record.frames_processed = frames_processed
+        record.frames_dropped = frames_dropped
+        self._session.flush()
+        return record
+
+
+class IdentityDatabase:
+    def __init__(self, url: str) -> None:
+        options = {"check_same_thread": False, "timeout": 5} if url.startswith("sqlite") else {}
+        self.engine = create_engine(url, pool_pre_ping=True, connect_args=options, hide_parameters=True)
+        if self.engine.dialect.name not in ("postgresql", "sqlite"):
+            self.engine.dispose()
+            raise ValueError("仅支持 PostgreSQL 或开发测试用 SQLite")
+        if self.engine.dialect.name == "sqlite":
+            event.listen(self.engine, "connect", self._sqlite_foreign_keys)
+        self._sessions = sessionmaker(self.engine, expire_on_commit=False)
+
+    @staticmethod
+    def _sqlite_foreign_keys(connection, connection_record) -> None:
+        connection.execute("PRAGMA foreign_keys=ON")
+
+    @contextmanager
+    def transaction(self) -> Iterator[SqlIdentityRepository]:
+        # 离开用例时统一提交；业务异常或写入异常会自动回滚并关闭连接。
+        with self._sessions.begin() as session:
+            yield SqlIdentityRepository(session)
+
+    def assert_schema(self) -> None:
+        with self.engine.connect() as connection:
+            revision = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+        if revision != SCHEMA_REVISION:
+            raise RuntimeError("数据库版本不匹配，请先运行 Alembic 迁移")
+
+    def close(self) -> None:
+        self.engine.dispose()

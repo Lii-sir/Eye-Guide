@@ -1,0 +1,160 @@
+"""P1 第一小步：已鉴权的用户与设备接口，和旧本地 Fake API 分开启动。"""
+
+import asyncio
+from contextlib import asynccontextmanager
+from uuid import UUID, uuid4
+
+from fastapi import Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.exc import SQLAlchemyError
+
+from eyeguide.adapters.access_tokens import JwtAccessTokenVerifier
+from eyeguide.adapters.fake import FakeVisionPipeline, SystemClock
+from eyeguide.adapters.identity_store import IdentityDatabase
+from eyeguide.application.identity_service import IdentityService
+from eyeguide.application.session_service import SessionService
+from eyeguide.contracts.models import (
+    ApiError,
+    DeviceView,
+    ErrorResponse,
+    RegisterDevice,
+    SettingsUpdate,
+    SettingsValues,
+    SettingsView,
+    UserView,
+)
+from eyeguide.domain.identity import IdentityError, VerifiedIdentity
+from eyeguide.entrypoints.api.service_config import ServiceConfig
+from eyeguide.entrypoints.api.v2_sessions import build_v2_session_router
+from eyeguide.ports.identity import TokenVerifier
+from eyeguide.runtime.session_manager import SessionManager
+
+
+def create_app(
+    database: IdentityDatabase | None = None,
+    verifier: TokenVerifier | None = None,
+    session_manager: SessionManager | None = None,
+) -> FastAPI:
+    """通过 --factory 启动；测试必须显式注入数据库与验证器，不能靠环境绕过鉴权。"""
+    owns_database = database is None
+    if database is None or verifier is None:
+        config = ServiceConfig.from_environment()
+        database = database or IdentityDatabase(config.database_url)
+        verifier = verifier or JwtAccessTokenVerifier(config.issuer, config.audience, config.jwks_url)
+    service = IdentityService(database)
+    clock = SystemClock()
+    manager = session_manager or SessionManager(FakeVisionPipeline, clock)
+    session_service = SessionService(clock)
+    bearer = HTTPBearer(auto_error=False, scheme_name="accessToken")
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        try:
+            # 不在 Web 启动时建表；迁移必须先由明确的管理命令执行。
+            await asyncio.to_thread(database.assert_schema)
+            yield
+        finally:
+            if owns_database:
+                database.close()
+
+    errors = {status: {"model": ErrorResponse} for status in (400, 401, 403, 404, 409, 503)}
+    # 通配 4XX 避免框架自动文档额外宣称默认 422，而实际校验错误统一返回 400。
+    errors["4XX"] = {"model": ErrorResponse}
+    app = FastAPI(title="EyeGuide authenticated API", version="2.0.0", lifespan=lifespan, responses=errors)
+
+    def error_response(request: Request, status: int, code: str, message: str, retryable: bool = False) -> JSONResponse:
+        body = ErrorResponse(error=ApiError(
+            code=code, message=message, retryable=retryable, request_id=uuid4()
+        ))
+        headers = {"WWW-Authenticate": "Bearer"} if status == 401 else None
+        return JSONResponse(body.model_dump(mode="json"), status_code=status, headers=headers)
+
+    @app.exception_handler(IdentityError)
+    async def identity_error(request: Request, error: IdentityError) -> JSONResponse:
+        status = {"AUTH_REQUIRED": 401, "AUTH_EXPIRED": 401, "FORBIDDEN": 403,
+                  "DEVICE_REVOKED": 403, "NOT_FOUND": 404, "REVISION_CONFLICT": 409}.get(
+                      error.code, 503 if error.retryable else 500
+                  )
+        return error_response(request, status, error.code, error.message, error.retryable)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, error: RequestValidationError) -> JSONResponse:
+        # 不反射错误对象的 input，避免把凭据、任意用户输入带入响应。
+        return error_response(request, 400, "BAD_MESSAGE", "请求格式不符合协议")
+
+    @app.exception_handler(SQLAlchemyError)
+    async def storage_error(request: Request, error: SQLAlchemyError) -> JSONResponse:
+        return error_response(request, 503, "INTERNAL_ERROR", "数据服务暂不可用", True)
+
+    def current_identity(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)) -> VerifiedIdentity:
+        if credentials is None:
+            raise IdentityError("AUTH_REQUIRED", "需要访问令牌")
+        return verifier.verify(credentials.credentials)
+
+    @app.get("/api/v2/me", response_model=UserView)
+    def me(identity: VerifiedIdentity = Depends(current_identity)) -> UserView:
+        user = service.current_user(identity)
+        return UserView(user_id=user.user_id, state=user.state)
+
+    @app.post("/api/v2/devices", response_model=DeviceView)
+    def register_device(body: RegisterDevice, identity: VerifiedIdentity = Depends(current_identity)) -> DeviceView:
+        device = service.register_device(identity, body.installation_id, body.label, body.app_version)
+        return DeviceView(device_id=device.device_id, user_id=device.user_id, state=device.state)
+
+    @app.post("/api/v2/devices/{device_id}/revoke", response_model=DeviceView)
+    def revoke_device(device_id: UUID, identity: VerifiedIdentity = Depends(current_identity)) -> DeviceView:
+        device = service.revoke_device(identity, device_id)
+        return DeviceView(device_id=device.device_id, user_id=device.user_id, state=device.state)
+
+    @app.get("/api/v2/settings", response_model=SettingsView)
+    def get_settings(identity: VerifiedIdentity = Depends(current_identity)) -> SettingsView:
+        user = service.current_user(identity)
+        with database.transaction() as repository:
+            record = repository.get_settings(user.user_id)
+        if record is None:
+            return SettingsView(
+                schema_version=1,
+                revision=0,
+                values=SettingsValues(speech_enabled=True, speech_rate=1.0, reminder_detail="normal"),
+            )
+        return SettingsView(
+            schema_version=1,
+            revision=record.revision,
+            values=SettingsValues(
+                speech_enabled=record.speech_enabled,
+                speech_rate=record.speech_rate,
+                reminder_detail=record.reminder_detail,  # type: ignore[arg-type]
+            ),
+        )
+
+    @app.put("/api/v2/settings", response_model=SettingsView)
+    def put_settings(
+        body: SettingsUpdate,
+        identity: VerifiedIdentity = Depends(current_identity),
+    ) -> SettingsView:
+        user = service.current_user(identity)
+        with database.transaction() as repository:
+            record = repository.save_settings(
+                user.user_id,
+                body.expected_revision,
+                body.values.speech_enabled,
+                body.values.speech_rate,
+                body.values.reminder_detail,
+            )
+        return SettingsView(
+            schema_version=1,
+            revision=record.revision,
+            values=SettingsValues(
+                speech_enabled=record.speech_enabled,
+                speech_rate=record.speech_rate,
+                reminder_detail=record.reminder_detail,  # type: ignore[arg-type]
+            ),
+        )
+
+    app.include_router(
+        build_v2_session_router(service, database, verifier, current_identity, manager, session_service)
+    )
+
+    return app

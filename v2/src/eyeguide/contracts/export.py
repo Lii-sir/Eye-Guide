@@ -1,3 +1,5 @@
+"""从统一 Python 模型导出 P0 契约，供两端审查与自动化校验使用。"""
+
 from __future__ import annotations
 
 import argparse
@@ -19,9 +21,11 @@ CONTRACT_DIR = Path(__file__).resolve().parents[3] / "contracts"
 
 
 def build_openapi() -> dict:
+    """生成目标 HTTP 接口说明，不会向现有 FastAPI 应用注册任何路由。"""
     refs, definitions = models_json_schema(
         [(model, "validation") for model in HTTP_MODELS], ref_template="#/components/schemas/{model}"
     )
+    # 该列表声明下一阶段需要实现的操作，不代表这些接口当前已经可调用。
     operations = (
         ("get", "/api/v2/me", None, models.UserView, 200),
         ("post", "/api/v2/devices", models.RegisterDevice, models.DeviceView, 200),
@@ -57,6 +61,7 @@ def build_openapi() -> dict:
                     "schema": {"type": "string", "format": "uuid"},
                 })
         if method == "post" and path == "/api/v2/assist-sessions":
+            # 契约要求幂等键；键的存储、请求摘要比较和事务提交由 P1 承担。
             parameters.append({
                 "name": "Idempotency-Key", "in": "header", "required": True,
                 "schema": {"type": "string", "format": "uuid"},
@@ -93,6 +98,7 @@ def build_openapi() -> dict:
 
 
 def build_documents() -> dict[str, dict]:
+    """同时生成 HTTP、双向消息 Schema 与样例，避免分散维护多份字段定义。"""
     documents = {"http.openapi.json": build_openapi(), "examples.json": build_examples()}
     for name, model in (("client-message", models.ClientMessage), ("server-message", models.ServerMessage)):
         documents[f"{name}.schema.json"] = {
@@ -103,6 +109,7 @@ def build_documents() -> dict[str, dict]:
 
 
 def render_document(document: dict) -> str:
+    """固定排序、编码与换行，便于在审查差异时识别真正的协议变化。"""
     return json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
 
 
@@ -114,9 +121,11 @@ def main() -> int:
     arguments = parser.parse_args()
     documents = build_documents()
     if arguments.stdout:
+        # 标准输出使用 ASCII 转义，避免 Windows 控制台编码损坏中文样例。
         print(json.dumps(documents, ensure_ascii=True))
         return 0
     if arguments.check:
+        # 检查模式只比较文件，不悄悄覆盖已提交的契约产物。
         stale = [name for name, document in documents.items()
                  if not (CONTRACT_DIR / name).exists()
                  or (CONTRACT_DIR / name).read_text(encoding="utf-8") != render_document(document)]

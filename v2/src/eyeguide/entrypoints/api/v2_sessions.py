@@ -1,0 +1,432 @@
+"""2.0 协议已鉴权会话与实时帧流路由：复用 SessionRuntime 并持久化到 IdentityDatabase。"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+from datetime import datetime, timezone
+from typing import Any, Callable
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
+from pydantic import ValidationError
+
+from eyeguide.adapters.identity_models import AssistSessionRecord
+from eyeguide.adapters.identity_store import IdentityDatabase
+from eyeguide.application.identity_service import IdentityService
+from eyeguide.application.session_service import SessionService
+from eyeguide.contracts.models import (
+    ApiError,
+    BlindRoad,
+    Capabilities,
+    ClientMessage,
+    CreateSession,
+    EndReason,
+    ErrorMessage,
+    FrameAccepted,
+    FrameDropped,
+    FrameMessage,
+    FrameResult,
+    PingMessage,
+    PongMessage,
+    ReadyMessage,
+    SessionLimits,
+    SessionPage,
+    SessionSummary,
+    SessionView,
+    StopMessage,
+    StopSession,
+    StoppedMessage,
+)
+from eyeguide.domain.identity import IdentityError, VerifiedIdentity
+from eyeguide.domain.session import FrameJob, FrameOutput
+from eyeguide.ports.identity import TokenVerifier
+from eyeguide.runtime.session_manager import SessionManager
+from eyeguide.runtime.session_runtime import SessionRuntime
+
+
+DEFAULT_LIMITS = SessionLimits(
+    max_frame_bytes=1_500_000,
+    max_width=1920,
+    max_height=1080,
+    max_pixels=1920 * 1080,
+    upload_fps_limit=5.0,
+    result_ttl_ms=500.0,
+    heartbeat_interval_ms=5_000.0,
+    idle_timeout_ms=15_000.0,
+)
+
+
+def _as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _to_session_view(record: AssistSessionRecord) -> SessionView:
+    summary = None
+    if record.state in ("ended", "interrupted"):
+        summary = SessionSummary(
+            frames_received=record.frames_received,
+            frames_processed=record.frames_processed,
+            frames_dropped=record.frames_dropped,
+        )
+    return SessionView(
+        session_id=record.id,
+        device_id=record.device_id,
+        state=record.state,  # type: ignore[arg-type]
+        started_at=_as_utc(record.started_at),  # type: ignore[arg-type]
+        ended_at=_as_utc(record.ended_at),
+        end_reason=record.end_reason,  # type: ignore[arg-type]
+        summary=summary,
+    )
+
+
+def _decode_jpeg_b64(raw: str, max_bytes: int) -> bytes:
+    if len(raw) > max_bytes * 4 // 3 + 8:
+        raise ValueError("FRAME_TOO_LARGE")
+    try:
+        data = base64.b64decode(raw, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise ValueError("BAD_FRAME") from exc
+    if not data:
+        raise ValueError("BAD_FRAME")
+    if len(data) > max_bytes:
+        raise ValueError("FRAME_TOO_LARGE")
+    return data
+
+
+def _extract_bearer_token(websocket: WebSocket) -> str | None:
+    auth = websocket.headers.get("authorization")
+    if not auth:
+        return None
+    parts = auth.split(" ", 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1].strip():
+        return None
+    return parts[1].strip()
+
+
+def build_v2_session_router(
+    identity_service: IdentityService,
+    database: IdentityDatabase,
+    verifier: TokenVerifier,
+    current_identity: Callable[..., VerifiedIdentity],
+    session_manager: SessionManager,
+    session_service: SessionService,
+) -> APIRouter:
+    """装配 2.0 会话 HTTP 与 WebSocket 路由，会话元数据持久化到关系数据库。"""
+    router = APIRouter()
+    active_runtimes: dict[UUID, tuple[UUID, SessionRuntime]] = {}
+
+    def _finish_persisted(
+        user_id: UUID,
+        session_id: UUID,
+        reason: EndReason,
+        runtime: SessionRuntime | None,
+    ) -> AssistSessionRecord:
+        state = "ended" if reason in ("user_stop", "app_background", "screen_locked") else "interrupted"
+        frames_received = runtime.frames_received if runtime is not None else 0
+        frames_processed = runtime.frames_processed if runtime is not None else 0
+        frames_dropped = runtime.dropped_pending_frames if runtime is not None else 0
+        with database.transaction() as repository:
+            record = repository.finish_assist_session(
+                user_id,
+                session_id,
+                state,
+                reason,
+                frames_received,
+                frames_processed,
+                frames_dropped,
+            )
+        if record is None:
+            raise IdentityError("NOT_FOUND", "未找到会话")
+        return record
+
+    @router.post("/api/v2/sessions", response_model=SessionView)
+    def create_session(
+        body: CreateSession,
+        identity: VerifiedIdentity = Depends(current_identity),
+    ) -> SessionView:
+        device = identity_service.require_active_device(identity, body.device_id)
+        with database.transaction() as repository:
+            record = repository.create_assist_session(device.user_id, device.device_id)
+        return _to_session_view(record)
+
+    @router.get("/api/v2/sessions", response_model=SessionPage)
+    def list_sessions(
+        identity: VerifiedIdentity = Depends(current_identity),
+    ) -> SessionPage:
+        user = identity_service.current_user(identity)
+        with database.transaction() as repository:
+            records = repository.list_assist_sessions(user.user_id)
+        return SessionPage(items=[_to_session_view(item) for item in records], next_cursor=None)
+
+    @router.get("/api/v2/sessions/{session_id}", response_model=SessionView)
+    def get_session(
+        session_id: UUID,
+        identity: VerifiedIdentity = Depends(current_identity),
+    ) -> SessionView:
+        user = identity_service.current_user(identity)
+        with database.transaction() as repository:
+            record = repository.get_assist_session(user.user_id, session_id)
+        if record is None:
+            raise IdentityError("NOT_FOUND", "未找到会话")
+        return _to_session_view(record)
+
+    @router.post("/api/v2/sessions/{session_id}/stop", response_model=SessionView)
+    async def stop_session(
+        session_id: UUID,
+        body: StopSession,
+        identity: VerifiedIdentity = Depends(current_identity),
+    ) -> SessionView:
+        user = identity_service.current_user(identity)
+        active = active_runtimes.get(session_id)
+        runtime = active[1] if active is not None else None
+        if runtime is not None:
+            await runtime.stop()
+        record = await asyncio.to_thread(_finish_persisted, user.user_id, session_id, body.reason, runtime)
+        return _to_session_view(record)
+
+    @router.websocket("/api/v2/sessions/{session_id}/stream")
+    async def session_stream(websocket: WebSocket, session_id: UUID) -> None:
+        token = _extract_bearer_token(websocket)
+        if token is None:
+            await websocket.close(code=1008)
+            return
+        try:
+            identity = verifier.verify(token)
+            user = await asyncio.to_thread(identity_service.current_user, identity)
+            with database.transaction() as repository:
+                record = repository.get_assist_session(user.user_id, session_id)
+            if record is None:
+                await websocket.close(code=1008)
+                return
+            await asyncio.to_thread(identity_service.require_active_device, identity, record.device_id)
+        except IdentityError:
+            await websocket.close(code=1008)
+            return
+
+        if record.state in ("ended", "interrupted") or session_id in active_runtimes:
+            await websocket.close(code=1008)
+            return
+
+        await websocket.accept()
+        connection_id = uuid4()
+        with database.transaction() as repository:
+            repository.mark_assist_session_active(user.user_id, session_id)
+
+        send_lock = asyncio.Lock()
+        connected = True
+
+        async def send_dict(payload: dict[str, Any]) -> None:
+            async with send_lock:
+                if connected:
+                    await websocket.send_json(payload)
+
+        def format_result(output: FrameOutput) -> dict[str, Any]:
+            result = output.result
+            status = result.status if result.status in ("ok", "expired", "unavailable") else "unavailable"
+            hazard_level = "unknown" if status == "unavailable" else result.hazard_level
+            msg = FrameResult(
+                type="frame.result",
+                protocol_version="2.0",
+                session_id=session_id,
+                connection_id=connection_id,
+                seq=output.job.seq,
+                frame_id=UUID(output.job.frame_id),
+                captured_elapsed_ms=output.job.client_ts_ms,
+                status=status,  # type: ignore[arg-type]
+                server_processing_ms=output.infer_delay_ms,
+                hazard_level=hazard_level,  # type: ignore[arg-type]
+                detections=[],
+                blind_road=BlindRoad(status="unavailable", direction="unknown", blocked=None),
+                speech=None,
+            )
+            return msg.model_dump(mode="json")
+
+        def format_error(job: FrameJob, exc: Exception) -> dict[str, Any]:
+            msg = ErrorMessage(
+                type="error",
+                protocol_version="2.0",
+                session_id=session_id,
+                connection_id=connection_id,
+                seq=job.seq,
+                error=ApiError(
+                    code="MODEL_UNAVAILABLE",
+                    message="帧分析暂时不可用",
+                    retryable=True,
+                    request_id=uuid4(),
+                ),
+            )
+            return msg.model_dump(mode="json")
+
+        runtime = session_manager.create(
+            str(session_id),
+            send_dict,
+            format_result=format_result,
+            format_error=format_error,
+        )
+        active_runtimes[session_id] = (connection_id, runtime)
+
+        ready = ReadyMessage(
+            type="session.ready",
+            protocol_version="2.0",
+            session_id=session_id,
+            connection_id=connection_id,
+            seq=0,
+            limits=DEFAULT_LIMITS,
+            capabilities=Capabilities(
+                backend="fake",
+                obstacles=False,
+                depth=False,
+                blind_road=False,
+            ),
+        )
+        await send_dict(ready.model_dump(mode="json"))
+
+        end_reason: EndReason = "connection_lost"
+        try:
+            while True:
+                raw_msg = await websocket.receive_json()
+                try:
+                    parsed = ClientMessage.model_validate(raw_msg).root
+                except ValidationError:
+                    err = ErrorMessage(
+                        type="error",
+                        protocol_version="2.0",
+                        session_id=session_id,
+                        connection_id=connection_id,
+                        seq=0,
+                        error=ApiError(
+                            code="BAD_MESSAGE",
+                            message="消息不符合 2.0 协议",
+                            retryable=False,
+                            request_id=uuid4(),
+                        ),
+                    )
+                    await send_dict(err.model_dump(mode="json"))
+                    continue
+
+                if parsed.session_id != session_id or parsed.connection_id != connection_id:
+                    err = ErrorMessage(
+                        type="error",
+                        protocol_version="2.0",
+                        session_id=session_id,
+                        connection_id=connection_id,
+                        seq=parsed.seq,
+                        error=ApiError(
+                            code="BAD_MESSAGE",
+                            message="会话或连接标识不匹配",
+                            retryable=False,
+                            request_id=uuid4(),
+                        ),
+                    )
+                    await send_dict(err.model_dump(mode="json"))
+                    continue
+
+                if isinstance(parsed, PingMessage):
+                    pong = PongMessage(
+                        type="pong",
+                        protocol_version="2.0",
+                        session_id=session_id,
+                        connection_id=connection_id,
+                        seq=parsed.seq,
+                        nonce=parsed.nonce,
+                        server_time=datetime.now(timezone.utc),
+                    )
+                    await send_dict(pong.model_dump(mode="json"))
+                elif isinstance(parsed, FrameMessage):
+                    if (
+                        parsed.width > DEFAULT_LIMITS.max_width
+                        or parsed.height > DEFAULT_LIMITS.max_height
+                        or parsed.width * parsed.height > DEFAULT_LIMITS.max_pixels
+                    ):
+                        err = ErrorMessage(
+                            type="error",
+                            protocol_version="2.0",
+                            session_id=session_id,
+                            connection_id=connection_id,
+                            seq=parsed.seq,
+                            error=ApiError(
+                                code="FRAME_TOO_LARGE",
+                                message="图像分辨率超出限制",
+                                retryable=False,
+                                request_id=uuid4(),
+                            ),
+                        )
+                        await send_dict(err.model_dump(mode="json"))
+                        continue
+                    try:
+                        image_bytes = _decode_jpeg_b64(parsed.image_jpeg_b64, DEFAULT_LIMITS.max_frame_bytes)
+                    except ValueError as exc:
+                        code = "FRAME_TOO_LARGE" if str(exc) == "FRAME_TOO_LARGE" else "BAD_FRAME"
+                        err = ErrorMessage(
+                            type="error",
+                            protocol_version="2.0",
+                            session_id=session_id,
+                            connection_id=connection_id,
+                            seq=parsed.seq,
+                            error=ApiError(
+                                code=code,
+                                message="图像数据无效或超出大小限制",
+                                retryable=False,
+                                request_id=uuid4(),
+                            ),
+                        )
+                        await send_dict(err.model_dump(mode="json"))
+                        continue
+
+                    accepted = await session_service.submit_frame(
+                        runtime,
+                        str(parsed.frame_id),
+                        parsed.seq,
+                        parsed.captured_elapsed_ms,
+                        image_bytes,
+                    )
+                    replaced_uuid = UUID(accepted.replaced.frame_id) if accepted.replaced is not None else None
+                    acc_msg = FrameAccepted(
+                        type="frame.accepted",
+                        protocol_version="2.0",
+                        session_id=session_id,
+                        connection_id=connection_id,
+                        seq=parsed.seq,
+                        frame_id=parsed.frame_id,
+                        replaced_frame_id=replaced_uuid,
+                    )
+                    await send_dict(acc_msg.model_dump(mode="json"))
+                    if replaced_uuid is not None:
+                        drop_msg = FrameDropped(
+                            type="frame.dropped",
+                            protocol_version="2.0",
+                            session_id=session_id,
+                            connection_id=connection_id,
+                            seq=parsed.seq,
+                            frame_id=replaced_uuid,
+                            reason="replaced_by_newer_frame",
+                            replacement_frame_id=parsed.frame_id,
+                        )
+                        await send_dict(drop_msg.model_dump(mode="json"))
+                    runtime.wake()
+                elif isinstance(parsed, StopMessage):
+                    end_reason = parsed.reason
+                    stopped = await runtime.stop()
+                    stop_msg = StoppedMessage(
+                        type="session.stopped",
+                        protocol_version="2.0",
+                        session_id=session_id,
+                        connection_id=connection_id,
+                        seq=parsed.seq,
+                        state="ended" if stopped else "stopping",
+                    )
+                    await send_dict(stop_msg.model_dump(mode="json"))
+                    break
+        except WebSocketDisconnect:
+            pass
+        finally:
+            connected = False
+            await runtime.stop()
+            active_runtimes.pop(session_id, None)
+            await asyncio.to_thread(_finish_persisted, user.user_id, session_id, end_reason, runtime)
+
+    return router

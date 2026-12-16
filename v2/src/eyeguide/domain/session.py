@@ -1,10 +1,14 @@
+"""本地 Fake 运行时使用的最小数据对象；与 P0 网络 DTO 分开维护。"""
+
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 
 
 class SessionState(str, Enum):
+    """当前任务的三种状态；STOPPING 表示底层工作可能尚未结束。"""
+
     ACTIVE = "active"
     STOPPING = "stopping"
     STOPPED = "stopped"
@@ -12,6 +16,8 @@ class SessionState(str, Enum):
 
 @dataclass(frozen=True, slots=True)
 class FrameJob:
+    """绑定帧标识、请求序号和图像字节，时间字段沿用旧原型的墙钟毫秒。"""
+
     frame_id: str
     seq: int
     client_ts_ms: float
@@ -21,9 +27,26 @@ class FrameJob:
 
 @dataclass(frozen=True, slots=True)
 class VisionResult:
+    """单帧推理与后处理的领域输出；预留能力状态、模型版本与来源字段以便端云演进。"""
+
     hazard_level: str
     hazard_summary: str
+    status: str = "ok"
+    capabilities: dict[str, bool] = field(default_factory=dict)
+    model_versions: dict[str, str] = field(default_factory=dict)
+    source: str = "cloud"
+
+
+@dataclass(frozen=True, slots=True)
+class FrameOutput:
+    """运行时产出的一帧完成结果，与具体网络协议格式解耦。"""
+
+    job: FrameJob
+    result: VisionResult
+    infer_delay_ms: float
+    sent_ts_ms: float
 
 
 def is_stale(client_ts_ms: float, server_ts_ms: float, stale_after_ms: float = 500.0) -> bool:
+    """旧原型的过期规则；不作为 P0 公网链路的时钟同步或性能保证。"""
     return max(0.0, server_ts_ms - client_ts_ms) > stale_after_ms

@@ -1,9 +1,12 @@
+"""可重复的协议样例，全部使用合成标识与图像，不包含真实用户数据。"""
+
 from __future__ import annotations
 
 from copy import deepcopy
 from uuid import UUID
 
 
+# 本地生成的 2×2 灰色 JPEG，仅验证协议载荷，不用于模型识别质量评估。
 JPEG_B64 = (
     "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/"
     "2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/"
@@ -14,6 +17,7 @@ JPEG_B64 = (
 
 
 def build_examples() -> dict:
+    """生成 HTTP 与消息样例；固定 UUID 便于在各消息间追踪同一请求。"""
     user_id, device_id, session_id, connection_id, frame_id, next_frame_id, request_id = (
         str(UUID(int=number)) for number in range(1, 8)
     )
@@ -40,6 +44,7 @@ def build_examples() -> dict:
         "blind_road": {"status": "unavailable", "direction": "unknown", "blocked": None},
         "speech": {"code": "OBSTACLE_AHEAD", "text": "前方有行人", "priority": "urgent", "dedup_key": "obstacle-front"},
     }
+    # 过期和不可用结果必须移除语音，不能沿用正常样例中的提醒指令。
     expired = deepcopy(result)
     expired.update(status="expired", speech=None)
     unavailable = deepcopy(result)
@@ -67,6 +72,7 @@ def build_examples() -> dict:
         ],
         "server_messages": [
             {**envelope, "type": "session.ready", "seq": 0,
+             # 上传限制与 TTL 是演示参数，不是已经达标的生产配置。
              "limits": {"max_frame_bytes": 1_000_000, "max_width": 1280, "max_height": 1280,
                         "max_pixels": 921600, "upload_fps_limit": 5, "result_ttl_ms": 1000,
                         "heartbeat_interval_ms": 5000, "idle_timeout_ms": 15000},
