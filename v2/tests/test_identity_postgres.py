@@ -51,6 +51,10 @@ class PostgresIdentityTests(unittest.TestCase):
                 self.assertEqual(retry.id, first_session.id)
                 second_session = repository.create_session_idempotently(user.user_id, device.device_id, uuid4(), "b" * 64)
             with database.transaction() as repository:
+                self.assertEqual(repository.mark_assist_session_active(user.user_id, first_session.id).state, "active")
+            with database.transaction() as repository:
+                self.assertIsNone(repository.mark_assist_session_active(user.user_id, first_session.id))
+            with database.transaction() as repository:
                 page = repository.list_assist_sessions(device.user_id, limit=1)
                 self.assertEqual(page[0].id, second_session.id)
                 following = repository.list_assist_sessions(device.user_id, limit=1, cursor=second_session.id)

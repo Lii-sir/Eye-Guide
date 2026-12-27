@@ -12,6 +12,7 @@ import androidx.lifecycle.LifecycleOwner
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlin.math.ceil
 
 data class CapturedFrame(
     val jpegBase64: String,
@@ -39,7 +40,9 @@ class CameraFrameCapturer(private val context: Context) {
         onFrame: (CapturedFrame) -> Unit,
         onError: (Throwable) -> Unit,
     ) {
-        val minIntervalMs = (1000.0 / uploadFpsLimit.coerceIn(0.5, 30.0)).toLong()
+        require(uploadFpsLimit.isFinite() && uploadFpsLimit > 0.0) { "服务端上传速率无效" }
+        // 向上取整，且不把服务端的小帧率调高，避免持续轻微超出令牌桶限额。
+        val minIntervalMs = ceil(1000.0 / uploadFpsLimit.coerceAtMost(30.0)).toLong()
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
             runCatching {

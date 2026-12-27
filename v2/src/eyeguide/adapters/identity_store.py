@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Iterator
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, create_engine, event, or_, select, text
+from sqlalchemy import and_, create_engine, event, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, sessionmaker
@@ -199,16 +199,14 @@ class SqlIdentityRepository:
         return list(self._session.scalars(query))
 
     def mark_assist_session_active(self, user_id: UUID, session_id: UUID) -> AssistSessionRecord | None:
-        record = self._session.scalar(
-            select(AssistSessionRecord)
-            .where(AssistSessionRecord.id == session_id, AssistSessionRecord.user_id == user_id)
-            .with_for_update()
-        )
-        if record is None or record.state in ("stopping", "ended", "interrupted"):
-            return record
-        record.state = "active"
-        self._session.flush()
-        return record
+        # 数据库条件更新只允许一次 created→active，独立 API 实例也不能重复激活。
+        changed = self._session.execute(update(AssistSessionRecord).where(
+            AssistSessionRecord.id == session_id, AssistSessionRecord.user_id == user_id,
+            AssistSessionRecord.state == "created",
+        ).values(state="active")).rowcount
+        if changed != 1:
+            return None
+        return self.get_assist_session(user_id, session_id)
 
     def mark_assist_session_stopping(self, user_id: UUID, session_id: UUID) -> AssistSessionRecord | None:
         """只标记停止中；结束时间、结束原因和最终计数等真实执行完成后再写。"""

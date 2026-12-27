@@ -48,6 +48,8 @@ class AssistSessionController(
 
     private val operationSeq = AtomicLong(0L)
     private val messageSeq = AtomicLong(0L)
+    // 心跳与摄像头位于不同线程：序号分配和入发送队列必须保持同一个顺序。
+    private val messageSendLock = Any()
 
     private var registeredDeviceId: String? = null
     private var pendingCreationKey: String? = null
@@ -112,15 +114,17 @@ class AssistSessionController(
 
         if (ws != null && sessionId != null && connectionId != null) {
             runCatching {
-                apiClient.sendStop(
-                    ws,
-                    StopMessage(
-                        sessionId = sessionId,
-                        connectionId = connectionId,
-                        seq = messageSeq.incrementAndGet(),
-                        reason = reason,
-                    ),
-                )
+                synchronized(messageSendLock) {
+                    apiClient.sendStop(
+                        ws,
+                        StopMessage(
+                            sessionId = sessionId,
+                            connectionId = connectionId,
+                            seq = messageSeq.incrementAndGet(),
+                            reason = reason,
+                        ),
+                    )
+                }
             }
             ws.close(1000, reason)
         }
@@ -177,7 +181,7 @@ class AssistSessionController(
             }
 
             pendingCreationKey = null
-            messageSeq.set(0L)
+            synchronized(messageSendLock) { messageSeq.set(0L) }
             activeWebSocket = apiClient.openSessionStream(
                 sessionId = session.sessionId,
                 callbacks = object : StreamCallbacks {
@@ -254,15 +258,19 @@ class AssistSessionController(
             while (isActive && operationSeq.get() == token) {
                 delay(intervalMs)
                 val ws = activeWebSocket ?: break
-                apiClient.sendPing(
-                    ws,
-                    PingMessage(
-                        sessionId = ready.sessionId,
-                        connectionId = ready.connectionId,
-                        seq = messageSeq.incrementAndGet(),
-                        nonce = UUID.randomUUID().toString(),
-                    ),
-                )
+                synchronized(messageSendLock) {
+                    if (operationSeq.get() == token) {
+                        apiClient.sendPing(
+                            ws,
+                            PingMessage(
+                                sessionId = ready.sessionId,
+                                connectionId = ready.connectionId,
+                                seq = messageSeq.incrementAndGet(),
+                                nonce = UUID.randomUUID().toString(),
+                            ),
+                        )
+                    }
+                }
             }
         }
     }
@@ -274,19 +282,22 @@ class AssistSessionController(
             onFrame = { frame ->
                 if (operationSeq.get() != token) return@start
                 val ws = activeWebSocket ?: return@start
-                val sent = apiClient.sendFrame(
-                    ws,
-                    FrameMessage(
-                        sessionId = ready.sessionId,
-                        connectionId = ready.connectionId,
-                        seq = messageSeq.incrementAndGet(),
-                        frameId = UUID.randomUUID().toString(),
-                        capturedElapsedMs = frame.capturedElapsedMs,
-                        width = frame.width,
-                        height = frame.height,
-                        imageJpegB64 = frame.jpegBase64,
-                    ),
-                )
+                val sent = synchronized(messageSendLock) {
+                    if (operationSeq.get() != token) return@start
+                    apiClient.sendFrame(
+                        ws,
+                        FrameMessage(
+                            sessionId = ready.sessionId,
+                            connectionId = ready.connectionId,
+                            seq = messageSeq.incrementAndGet(),
+                            frameId = UUID.randomUUID().toString(),
+                            capturedElapsedMs = frame.capturedElapsedMs,
+                            width = frame.width,
+                            height = frame.height,
+                            imageJpegB64 = frame.jpegBase64,
+                        ),
+                    )
+                }
                 if (sent) {
                     _state.update { it.copy(framesSent = it.framesSent + 1) }
                 }

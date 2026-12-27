@@ -7,6 +7,7 @@ import base64
 import binascii
 import hashlib
 import json
+import logging
 from datetime import datetime, timezone
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -46,11 +47,12 @@ from eyeguide.contracts.models import (
     StopSession,
     StoppedMessage,
 )
-from eyeguide.domain.identity import IdentityError, VerifiedIdentity
+from eyeguide.domain.identity import IdentityError, User, VerifiedIdentity
 from eyeguide.domain.session import FrameJob, FrameOutput
 from eyeguide.ports.identity import TokenVerifier
 from eyeguide.ports.clock import Clock
 from eyeguide.runtime.connection_lease import ConnectionLease, ConnectionPolicy
+from eyeguide.runtime.connection_admission import ConnectionSlots, MessageAdmission
 from eyeguide.runtime.session_manager import SessionManager
 from eyeguide.runtime.session_runtime import SessionRuntime
 from eyeguide.runtime.session_finalizers import SessionFinalizers
@@ -67,6 +69,7 @@ DEFAULT_LIMITS = SessionLimits(
     idle_timeout_ms=15_000.0,
 )
 _STOP_RECEIVING = object()
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -170,6 +173,7 @@ def build_v2_session_router(
     limits = limits or DEFAULT_LIMITS
     policy = policy or ConnectionPolicy()
     active_runtimes: dict[UUID, LiveSession] = {}
+    slots = ConnectionSlots()
 
     def _require_owned_session(user_id: UUID, session_id: UUID) -> AssistSessionRecord:
         """在接触运行时前验证归属；不存在和属于他人的会话统一视为未找到。"""
@@ -226,6 +230,7 @@ def build_v2_session_router(
             # 必须在最终摘要落库后才移除连接绑定，失败时允许后续停止请求重试保存。
             if active_runtimes.get(binding.session_id) is binding:
                 active_runtimes.pop(binding.session_id)
+            slots.release(binding.session_id, binding.connection_id)
             return record
 
         binding.completion = asyncio.create_task(complete(), name=f"session-finalize-{binding.connection_id}")
@@ -339,16 +344,31 @@ def build_v2_session_router(
             await websocket.close(code=1008)
             return
 
-        if record.state in ("stopping", "ended", "interrupted") or session_id in active_runtimes:
+        if record.state in ("stopping", "ended", "interrupted"):
             await websocket.close(code=1008)
             return
 
-        await websocket.accept()
-        connection_id = uuid4()
+        claim_id = slots.claim(session_id)
+        if claim_id is None:
+            await websocket.close(code=1008, reason="CONNECTION_CONFLICT")
+            return
+        try:
+            await serve_claimed_stream(websocket, session_id, token, identity, user, record, claim_id)
+        finally:
+            binding = active_runtimes.get(session_id)
+            # 未建立运行时的握手失败可立即释放；已建立的占用必须等真正收尾。
+            if binding is None or binding.connection_id != claim_id:
+                slots.release(session_id, claim_id)
+
+    async def serve_claimed_stream(
+        websocket: WebSocket, session_id: UUID, token: str, identity: VerifiedIdentity,
+        user: User, record: AssistSessionRecord, connection_id: UUID,
+    ) -> None:
+        await asyncio.wait_for(websocket.accept(), policy.send_timeout_seconds)
         with database.transaction() as repository:
             active_record = repository.mark_assist_session_active(user.user_id, session_id)
         if active_record is None or active_record.state != "active":
-            await websocket.close(code=1008)
+            await websocket.close(code=1008, reason="CONNECTION_CONFLICT")
             return
 
         send_lock = asyncio.Lock()
@@ -435,12 +455,15 @@ def build_v2_session_router(
             )
             return msg.model_dump(mode="json")
 
-        runtime = session_manager.create(
-            str(session_id),
-            send_dict,
-            format_result=format_result,
-            format_error=format_error,
-        )
+        try:
+            runtime = session_manager.create(
+                str(session_id), send_dict, format_result=format_result, format_error=format_error,
+            )
+        except Exception as error:
+            logger.error("会话运行时初始化失败：%s", type(error).__name__)
+            await asyncio.to_thread(_finish_persisted, user.user_id, session_id, "connection_lost", None)
+            await websocket.close(code=1011, reason="MODEL_UNAVAILABLE")
+            return
         binding = LiveSession(user.user_id, session_id, connection_id, runtime, stop_event)
         active_runtimes[session_id] = binding
 
@@ -453,6 +476,15 @@ def build_v2_session_router(
                 raise IdentityError("FORBIDDEN", "连接归属已失效")
 
         lease = ConnectionLease(clock, limits.idle_timeout_ms, identity.expires_at, validate_connection, policy)
+        admission = MessageAdmission(clock, limits.upload_fps_limit)
+
+        async def refuse(seq: int, error: IdentityError) -> None:
+            await send_dict(ErrorMessage(
+                type="error", protocol_version="2.0", session_id=session_id,
+                connection_id=connection_id, seq=seq,
+                error=ApiError(code=error.code, message=error.message,
+                               retryable=error.retryable, request_id=uuid4()),
+            ).model_dump(mode="json"))
 
         def reject(error: IdentityError) -> None:
             if stop_event.is_set():
@@ -522,6 +554,15 @@ def build_v2_session_router(
                         ),
                     )
                     await send_dict(err.model_dump(mode="json"))
+                    continue
+
+                try:
+                    admission.accept_sequence(parsed.seq)
+                except IdentityError as error:
+                    await refuse(parsed.seq, error)
+                    continue
+                if isinstance(parsed, FrameMessage) and not admission.allow_upload():
+                    await refuse(parsed.seq, IdentityError("BUSY", "上传速率超限，请降低帧率", retryable=True))
                     continue
 
                 try:
@@ -608,7 +649,7 @@ def build_v2_session_router(
                             protocol_version="2.0",
                             session_id=session_id,
                             connection_id=connection_id,
-                            seq=parsed.seq,
+                            seq=accepted.replaced.seq,
                             frame_id=replaced_uuid,
                             reason="replaced_by_newer_frame",
                             replacement_frame_id=parsed.frame_id,
