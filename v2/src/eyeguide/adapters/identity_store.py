@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Iterator
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, create_engine, event, or_, select, text, update
+from sqlalchemy import and_, create_engine, event, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, sessionmaker
@@ -14,13 +14,14 @@ from eyeguide.adapters.identity_models import (
     AssistSessionRecord,
     DeviceRecord,
     RequestDeduplicationRecord,
+    RuntimeInstanceRecord,
     UserRecord,
     UserSettingsRecord,
 )
-from eyeguide.domain.identity import Device, IdentityError, User, VerifiedIdentity
+from eyeguide.domain.identity import Device, IdentityError, InstanceOwnershipError, User, VerifiedIdentity
 
 
-SCHEMA_REVISION = "0004_session_expiry"
+SCHEMA_REVISION = "0005_runtime_owners"
 
 
 class SqlIdentityRepository:
@@ -28,6 +29,85 @@ class SqlIdentityRepository:
         self._session = session
         dialect = session.get_bind().dialect.name
         self._insert = postgres_insert if dialect == "postgresql" else sqlite_insert
+
+    @staticmethod
+    def _utc(value: datetime) -> datetime:
+        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+    def database_now(self) -> datetime:
+        if self._session.get_bind().dialect.name == "postgresql":
+            return self._utc(self._session.scalar(select(func.clock_timestamp())))
+        value = self._session.scalar(select(func.strftime("%Y-%m-%dT%H:%M:%f+00:00", "now")))
+        return datetime.fromisoformat(value)
+
+    def register_runtime_instance(self, instance_id: UUID, lease_seconds: float, now: datetime | None = None) -> None:
+        now = now or self.database_now()
+        self._session.add(RuntimeInstanceRecord(id=instance_id, state="active", created_at=now,
+                                               renewed_at=now, lease_expires_at=now + timedelta(seconds=lease_seconds)))
+        self._session.flush()
+
+    def runtime_instance_is_live(self, instance_id: UUID, now: datetime | None = None) -> bool:
+        record = self._session.get(RuntimeInstanceRecord, instance_id)
+        now = now or self.database_now()
+        return record is not None and record.state == "active" and self._utc(record.lease_expires_at) > now
+
+    def _lock_live_instance(self, instance_id: UUID, now: datetime | None):
+        # 所有权写操作统一先锁实例，再锁会话；数据库时间在取得锁后读取。
+        self._serialize_sqlite_writes()
+        record = self._session.scalar(select(RuntimeInstanceRecord).where(
+            RuntimeInstanceRecord.id == instance_id).with_for_update())
+        now = now or self.database_now()
+        if record is None or record.state != "active" or self._utc(record.lease_expires_at) <= now:
+            raise InstanceOwnershipError()
+        return record, now
+
+    def _serialize_sqlite_writes(self) -> None:
+        if self._session.get_bind().dialect.name == "sqlite":
+            # SQLite 无行锁：先取得写事务，再读租约，防止恢复与续租同时通过旧快照。
+            self._session.execute(text("UPDATE runtime_instances SET state = state WHERE 1 = 0"))
+
+    def renew_runtime_instance(self, instance_id: UUID, lease_seconds: float, now: datetime | None = None) -> None:
+        record, now = self._lock_live_instance(instance_id, now)
+        record.renewed_at = now
+        record.lease_expires_at = now + timedelta(seconds=lease_seconds)
+        self._session.flush()
+
+    def recover_runtime_instances(self, now: datetime | None = None) -> int:
+        self._serialize_sqlite_writes()
+        injected_now = now
+        now = now or self.database_now()
+        candidates = self._session.scalars(select(RuntimeInstanceRecord).where(or_(
+            RuntimeInstanceRecord.state == "closed",
+            and_(RuntimeInstanceRecord.state == "active", RuntimeInstanceRecord.lease_expires_at <= now),
+        )).with_for_update(skip_locked=True)).all()
+        recovered = 0
+        for instance in candidates:
+            current = injected_now or self.database_now()
+            if instance.state == "active" and self._utc(instance.lease_expires_at) > current:
+                continue
+            instance.state = "expired"
+            self._session.flush()
+            # 先持有实例锁并落入不可续租状态，再更新该实例的运行记录，事务原子提交。
+            recovered += self._session.execute(update(AssistSessionRecord).where(
+                AssistSessionRecord.runtime_instance_id == instance.id,
+                AssistSessionRecord.state.in_(("active", "stopping")),
+            ).values(state="interrupted", ended_at=current, end_reason="process_restart")).rowcount
+        return recovered
+
+    def close_runtime_instance(self, instance_id: UUID, now: datetime | None = None) -> None:
+        record, now = self._lock_live_instance(instance_id, now)
+        record.state = "closed"
+        record.renewed_at = now
+        record.lease_expires_at = now
+        self._session.execute(update(AssistSessionRecord).where(
+            AssistSessionRecord.runtime_instance_id == instance_id,
+            AssistSessionRecord.state.in_(("active", "stopping")),
+        ).values(state="interrupted", ended_at=now, end_reason="server_shutdown"))
+
+    @staticmethod
+    def _require_session_owner(record: AssistSessionRecord, instance_id: UUID) -> None:
+        if record.runtime_instance_id != instance_id:
+            raise InstanceOwnershipError("会话不属于当前运行实例", "CONNECTION_CONFLICT")
 
     def get_or_create_user(self, identity: VerifiedIdentity) -> User:
         self._session.execute(self._insert(UserRecord).values(
@@ -214,26 +294,33 @@ class SqlIdentityRepository:
         )).rowcount
 
     def mark_assist_session_active(
-        self, user_id: UUID, session_id: UUID, *, created_after: datetime | None = None
+        self, user_id: UUID, session_id: UUID, *, instance_id: UUID,
+        instance_now: datetime | None = None, created_after: datetime | None = None
     ) -> AssistSessionRecord | None:
+        self._lock_live_instance(instance_id, instance_now)
         # 数据库条件更新只允许一次 created→active，独立 API 实例也不能重复激活。
         query = update(AssistSessionRecord).where(
             AssistSessionRecord.id == session_id, AssistSessionRecord.user_id == user_id,
             AssistSessionRecord.state == "created",
+            AssistSessionRecord.runtime_instance_id.is_(None),
         )
         if created_after is not None:
             query = query.where(AssistSessionRecord.started_at > created_after)
-        changed = self._session.execute(query.values(state="active")).rowcount
+        changed = self._session.execute(query.values(state="active", runtime_instance_id=instance_id)).rowcount
         if changed != 1:
             return None
         return self.get_assist_session(user_id, session_id)
 
-    def mark_assist_session_stopping(self, user_id: UUID, session_id: UUID) -> AssistSessionRecord | None:
+    def mark_assist_session_stopping(
+        self, user_id: UUID, session_id: UUID, *, instance_id: UUID, instance_now: datetime | None = None
+    ) -> AssistSessionRecord | None:
         """只标记停止中；结束时间、结束原因和最终计数等真实执行完成后再写。"""
+        self._lock_live_instance(instance_id, instance_now)
         record = self._session.scalar(select(AssistSessionRecord).where(
             AssistSessionRecord.id == session_id, AssistSessionRecord.user_id == user_id
         ).with_for_update())
         if record is not None and record.state not in ("ended", "interrupted"):
+            self._require_session_owner(record, instance_id)
             record.state = "stopping"
             self._session.flush()
         return record
@@ -248,8 +335,11 @@ class SqlIdentityRepository:
         frames_processed: int,
         frames_dropped: int,
         *,
+        instance_id: UUID,
+        instance_now: datetime | None = None,
         ended_at: datetime | None = None,
     ) -> AssistSessionRecord | None:
+        self._lock_live_instance(instance_id, instance_now)
         record = self._session.scalar(
             select(AssistSessionRecord)
             .where(AssistSessionRecord.id == session_id, AssistSessionRecord.user_id == user_id)
@@ -259,6 +349,8 @@ class SqlIdentityRepository:
             return None
         if record.state in ("ended", "interrupted"):
             return record
+        if record.state != "created" or record.runtime_instance_id is not None:
+            self._require_session_owner(record, instance_id)
         record.state = state
         record.ended_at = ended_at or datetime.now(timezone.utc)
         record.end_reason = end_reason

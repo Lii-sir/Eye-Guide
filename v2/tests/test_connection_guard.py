@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.websockets import WebSocketDisconnect
 
 from eyeguide.adapters.fake import SystemClock
+from eyeguide.application.runtime_instance import InstanceLeasePolicy
 from eyeguide.contracts.examples import JPEG_B64
 from eyeguide.adapters.identity_models import AssistSessionRecord, UserRecord
 from eyeguide.adapters.identity_store import IdentityDatabase
@@ -158,7 +159,7 @@ class ConnectionGuardTests(unittest.TestCase):
 
     def test_expired_token_closes_idle_connection(self) -> None:
         clock = ManualClock()
-        with TestClient(self.app(clock=clock)) as client:
+        with TestClient(self.app(clock=clock, instance_policy=InstanceLeasePolicy(600, 60))) as client:
             _, session_id = self.session(client)
             with client.websocket_connect(f"/api/v2/assist-sessions/{session_id}/stream", headers=self.headers) as ws:
                 ws.receive_json()

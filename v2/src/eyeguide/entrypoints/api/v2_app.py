@@ -16,6 +16,7 @@ from eyeguide.adapters.identity_store import IdentityDatabase
 from eyeguide.application.identity_service import IdentityService
 from eyeguide.application.session_service import SessionService
 from eyeguide.application.session_lifetime import SessionLifetime, SessionLifetimePolicy
+from eyeguide.application.runtime_instance import InstanceLeasePolicy, RuntimeInstanceService
 from eyeguide.contracts.models import (
     ApiError,
     SessionLimits,
@@ -27,7 +28,7 @@ from eyeguide.contracts.models import (
     SettingsView,
     UserView,
 )
-from eyeguide.domain.identity import IdentityError, VerifiedIdentity
+from eyeguide.domain.identity import IdentityError, InstanceOwnershipError, VerifiedIdentity
 from eyeguide.entrypoints.api.service_config import ServiceConfig
 from eyeguide.entrypoints.api.v2_sessions import build_v2_session_router
 from eyeguide.ports.identity import TokenVerifier
@@ -48,9 +49,11 @@ def create_app(
     connection_policy: ConnectionPolicy | None = None,
     resource_limits: ResourceLimits | None = None,
     session_lifetime_policy: SessionLifetimePolicy | None = None,
+    instance_policy: InstanceLeasePolicy | None = None,
 ) -> FastAPI:
     """通过 --factory 启动；测试必须显式注入数据库与验证器，不能靠环境绕过鉴权。"""
     owns_database = database is None
+    instance_clock = clock
     if database is None or verifier is None:
         config = ServiceConfig.from_environment()
         database = database or IdentityDatabase(config.database_url)
@@ -62,6 +65,8 @@ def create_app(
     finalizers = SessionFinalizers()
     resources = ResourceBudget(resource_limits or ResourceLimits())
     lifetime = SessionLifetime(database, clock, session_lifetime_policy or SessionLifetimePolicy())
+    instances = RuntimeInstanceService(database, instance_policy or InstanceLeasePolicy.from_environment(), instance_clock)
+    shutdown_handlers = []
     bearer = HTTPBearer(auto_error=False, scheme_name="accessToken")
 
     async def sweep_expired():
@@ -78,21 +83,47 @@ def create_app(
                 # 后台任务登记已记录脱敏失败；后续周期重试，接口自身仍执行期限检查。
                 pass
 
+    async def renew_loop():
+        while True:
+            await asyncio.sleep(instances.policy.renew_interval_seconds)
+            task = asyncio.create_task(asyncio.to_thread(instances.renew), name="instance-renewal")
+            finalizers.track(task)
+            try:
+                await asyncio.shield(task)
+            except InstanceOwnershipError:
+                return
+            except SQLAlchemyError:
+                # 无法确认时业务入口仍会拒绝；只在租约仍有效时允许后续续租重试。
+                pass
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         sweeper = None
+        renewer = None
         try:
             # 不在 Web 启动时建表；迁移必须先由明确的管理命令执行。
             await asyncio.to_thread(database.assert_schema)
+            await asyncio.to_thread(instances.start)
+            renewer = asyncio.create_task(renew_loop(), name="instance-renewal-watch")
             await sweep_expired()
             sweeper = asyncio.create_task(sweep_loop(), name="session-expiry-watch")
             yield
         finally:
+            instances.closing = True
             if sweeper is not None:
                 sweeper.cancel()
                 await asyncio.gather(sweeper, return_exceptions=True)
-            # 数据库关闭前先等待收尾；超时如实失败，不提前销毁仍被收尾使用的连接池。
-            await finalizers.drain()
+            try:
+                for handler in shutdown_handlers:
+                    await handler()
+                # 收尾期间继续续租，避免正常关闭过程中的旧实例被误认失效。
+                await finalizers.drain()
+            finally:
+                if renewer is not None:
+                    renewer.cancel()
+                    await asyncio.gather(renewer, return_exceptions=True)
+                await finalizers.drain()
+            await asyncio.to_thread(instances.close)
             if owns_database:
                 database.close()
 
@@ -103,6 +134,7 @@ def create_app(
     app.state.session_finalizers = finalizers
     app.state.resource_budget = resources
     app.state.session_lifetime = lifetime
+    app.state.runtime_instance = instances
 
     def error_response(request: Request, status: int, code: str, message: str, retryable: bool = False) -> JSONResponse:
         body = ErrorResponse(error=ApiError(
@@ -115,6 +147,7 @@ def create_app(
     async def identity_error(request: Request, error: IdentityError) -> JSONResponse:
         status = {"AUTH_REQUIRED": 401, "AUTH_EXPIRED": 401, "FORBIDDEN": 403,
                   "DEVICE_REVOKED": 403, "NOT_FOUND": 404, "REVISION_CONFLICT": 409,
+                  "SESSION_CLOSED": 409, "CONNECTION_CONFLICT": 409,
                   "IDEMPOTENCY_CONFLICT": 409, "BAD_MESSAGE": 400}.get(
                       error.code, 503 if error.retryable else 500
                   )
@@ -132,7 +165,9 @@ def create_app(
     def current_identity(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)) -> VerifiedIdentity:
         if credentials is None:
             raise IdentityError("AUTH_REQUIRED", "需要访问令牌")
-        return verifier.verify(credentials.credentials)
+        identity = verifier.verify(credentials.credentials)
+        instances.ensure_available()
+        return identity
 
     @app.get("/api/v2/me", response_model=UserView)
     def me(identity: VerifiedIdentity = Depends(current_identity)) -> UserView:
@@ -200,6 +235,7 @@ def create_app(
             clock=clock, limits=session_limits, policy=connection_policy,
             resources=resources,
             lifetime=lifetime,
+            instances=instances, shutdown_handlers=shutdown_handlers,
         )
     )
 

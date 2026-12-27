@@ -31,9 +31,10 @@ class V2SessionApiTests(unittest.TestCase):
         self._jwks_patch.start()
         self.app = create_app(database=self.database, verifier=self.tokens.verifier)
         self.client = TestClient(self.app)
+        self.client.__enter__()
 
     def tearDown(self) -> None:
-        self.client.close()
+        self.client.__exit__(None, None, None)
         self._jwks_patch.stop()
         self.database.close()
         self._tmp.cleanup()

@@ -35,3 +35,10 @@ class IdentityError(Exception):
         self.code = code
         self.message = message
         self.retryable = retryable
+
+
+class InstanceOwnershipError(IdentityError):
+    """实例租约或会话所有权已失效；调用方不得继续写入会话状态。"""
+
+    def __init__(self, message="运行实例租约已失效", code="SESSION_CLOSED"):
+        super().__init__(code, message)

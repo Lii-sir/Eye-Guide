@@ -24,6 +24,7 @@ from eyeguide.adapters.frame_validation import validate_jpeg
 from eyeguide.application.identity_service import IdentityService
 from eyeguide.application.session_service import SessionService
 from eyeguide.application.session_lifetime import SessionLifetime
+from eyeguide.application.runtime_instance import RuntimeInstanceService
 from eyeguide.contracts.models import (
     ApiError,
     BlindRoad,
@@ -49,7 +50,7 @@ from eyeguide.contracts.models import (
     StopSession,
     StoppedMessage,
 )
-from eyeguide.domain.identity import IdentityError, User, VerifiedIdentity
+from eyeguide.domain.identity import IdentityError, InstanceOwnershipError, User, VerifiedIdentity
 from eyeguide.domain.session import FrameJob, FrameOutput
 from eyeguide.ports.identity import TokenVerifier
 from eyeguide.ports.clock import Clock
@@ -171,6 +172,8 @@ def build_v2_session_router(
     clock: Clock,
     resources: ResourceBudget,
     lifetime: SessionLifetime,
+    instances: RuntimeInstanceService,
+    shutdown_handlers: list,
     limits: SessionLimits | None = None,
     policy: ConnectionPolicy | None = None,
 ) -> APIRouter:
@@ -192,7 +195,8 @@ def build_v2_session_router(
 
     def _mark_stopping(user_id: UUID, session_id: UUID) -> AssistSessionRecord:
         with database.transaction() as repository:
-            record = repository.mark_assist_session_stopping(user_id, session_id)
+            record = repository.mark_assist_session_stopping(
+                user_id, session_id, instance_id=instances.instance_id, instance_now=instances.write_time())
         if record is None:
             raise IdentityError("NOT_FOUND", "未找到会话")
         return record
@@ -217,6 +221,7 @@ def build_v2_session_router(
                 frames_processed,
                 frames_dropped,
                 ended_at=lifetime.now(),
+                instance_id=instances.instance_id, instance_now=instances.write_time(),
             )
         if record is None:
             raise IdentityError("NOT_FOUND", "未找到会话")
@@ -231,10 +236,17 @@ def build_v2_session_router(
 
         async def complete() -> AssistSessionRecord:
             await binding.runtime.wait_stopped()
-            record = await asyncio.to_thread(
-                _finish_persisted, binding.user_id, binding.session_id,
-                binding.end_reason or "connection_lost", binding.runtime,
-            )
+            try:
+                record = await asyncio.to_thread(
+                    _finish_persisted, binding.user_id, binding.session_id,
+                    binding.end_reason or "connection_lost", binding.runtime,
+                )
+            except InstanceOwnershipError:
+                # 旧实例不能再写摘要；实际执行已结束后，仍须释放本进程的占用。
+                if active_runtimes.get(binding.session_id) is binding:
+                    active_runtimes.pop(binding.session_id)
+                slots.release(binding.session_id, binding.connection_id)
+                raise
             # 必须在最终摘要落库后才移除连接绑定，失败时允许后续停止请求重试保存。
             if active_runtimes.get(binding.session_id) is binding:
                 active_runtimes.pop(binding.session_id)
@@ -260,6 +272,16 @@ def build_v2_session_router(
         finally:
             # 即使写 stopping 失败，也要保留实际执行完成后的收尾机会。
             _ensure_completion(binding)
+
+    async def shutdown_streams() -> None:
+        for binding in list(active_runtimes.values()):
+            try:
+                await _stop_live(binding, "server_shutdown")
+            except (IdentityError, SQLAlchemyError):
+                # 收尾任务保留真实失败；已失去所有权的实例不能覆盖恢复结果。
+                pass
+
+    shutdown_handlers.append(shutdown_streams)
 
     def _create_session(body: CreateSession, identity: VerifiedIdentity, key: UUID) -> SessionView:
         fingerprint = hashlib.sha256(json.dumps(
@@ -331,7 +353,9 @@ def build_v2_session_router(
     ) -> SessionView:
         user = await asyncio.to_thread(identity_service.current_user, identity)
         # 归属校验和数据读取失败都必须发生在 stop 之前；仅在写回时校验已经太迟。
-        await asyncio.to_thread(_require_owned_session, user.user_id, session_id)
+        owned = await asyncio.to_thread(_require_owned_session, user.user_id, session_id)
+        if owned.state in ("active", "stopping") and owned.runtime_instance_id != instances.instance_id:
+            raise InstanceOwnershipError("会话由其他实例运行", "CONNECTION_CONFLICT")
         active = active_runtimes.get(session_id)
         if active is not None:
             record = await _stop_live(active, body.reason)
@@ -348,6 +372,7 @@ def build_v2_session_router(
             return
         try:
             identity = await asyncio.to_thread(verifier.verify, token)
+            await asyncio.to_thread(instances.ensure_available)
             user = await asyncio.to_thread(identity_service.current_user, identity)
             record = await asyncio.to_thread(_require_owned_session, user.user_id, session_id)
             await asyncio.to_thread(identity_service.require_active_device, identity, record.device_id)
@@ -380,11 +405,18 @@ def build_v2_session_router(
         user: User, record: AssistSessionRecord, connection_id: UUID,
     ) -> None:
         await asyncio.wait_for(websocket.accept(), policy.send_timeout_seconds)
-        with database.transaction() as repository:
-            now = lifetime.now()
-            cutoff = lifetime.cutoff(now)
-            repository.expire_unconnected_sessions(cutoff, now, user.user_id)
-            active_record = repository.mark_assist_session_active(user.user_id, session_id, created_after=cutoff)
+        try:
+            with database.transaction() as repository:
+                now = lifetime.now()
+                cutoff = lifetime.cutoff(now)
+                # 先锁实例，再写会话；避免与停止/恢复事务形成相反的加锁顺序。
+                active_record = repository.mark_assist_session_active(
+                    user.user_id, session_id, created_after=cutoff,
+                    instance_id=instances.instance_id, instance_now=instances.write_time())
+                repository.expire_unconnected_sessions(cutoff, now, user.user_id)
+        except InstanceOwnershipError:
+            await websocket.close(code=1001, reason="SESSION_CLOSED")
+            return
         if active_record is None or active_record.state != "active":
             await websocket.close(code=1008, reason="CONNECTION_CONFLICT")
             return
@@ -396,8 +428,9 @@ def build_v2_session_router(
         async def send_dict(payload: dict[str, Any]) -> None:
             if not connected or (stop_event.is_set() and payload.get("type") != "session.stopped"):
                 return
-            if payload.get("type") == "frame.result":
-                # 推理期间可能发生撤销；只在入帧时检查不足以保护迟到结果。
+            if (payload.get("type") in ("frame.result", "session.ready")
+                    or payload.get("error", {}).get("code") == "MODEL_UNAVAILABLE"):
+                # 初始化或推理期间可能失去租约，迟到结果和模型错误同样须复核。
                 try:
                     await lease.check()
                 except IdentityError as error:
@@ -486,6 +519,7 @@ def build_v2_session_router(
         active_runtimes[session_id] = binding
 
         def validate_connection() -> None:
+            instances.validate_session(user.user_id, session_id)
             verified = verifier.verify(token)
             if (verified.issuer, verified.subject) != (identity.issuer, identity.subject):
                 raise IdentityError("AUTH_REQUIRED", "连接身份已改变")
@@ -521,6 +555,7 @@ def build_v2_session_router(
             binding.failure = error
             binding.close_code = close_code
             reason: EndReason = (
+                "server_shutdown" if isinstance(error, InstanceOwnershipError) and instances.closing else
                 "device_revoked" if error.code == "DEVICE_REVOKED" else
                 "auth_expired" if error.code in ("AUTH_REQUIRED", "AUTH_EXPIRED", "FORBIDDEN") else
                 "connection_lost"

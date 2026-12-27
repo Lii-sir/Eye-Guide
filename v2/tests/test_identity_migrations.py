@@ -35,7 +35,7 @@ class IdentityMigrationTests(unittest.TestCase):
         self.database.assert_schema()
         self.assertEqual(
             set(inspect(self.database.engine).get_table_names()),
-            {"users", "devices", "user_settings", "assist_sessions", "request_deduplications", "alembic_version"},
+            {"users", "devices", "user_settings", "assist_sessions", "request_deduplications", "runtime_instances", "alembic_version"},
         )
         with self.database.engine.connect() as connection:
             context = MigrationContext.configure(connection)
@@ -56,13 +56,17 @@ class IdentityMigrationTests(unittest.TestCase):
         identity = VerifiedIdentity("https://migration.example.invalid", "existing-user")
         service = IdentityService(self.database)
         device = service.register_device(identity, uuid4(), "phone", "0.1.0")
-        with self.database.transaction() as repository:
-            original = repository.create_assist_session(device.user_id, device.device_id)
+        session_id = uuid4()
+        with self.database.engine.begin() as connection:
+            connection.execute(text(
+                "INSERT INTO assist_sessions (id, user_id, device_id, state, started_at, frames_received, frames_processed, frames_dropped) "
+                "VALUES (:id, :user, :device, 'created', CURRENT_TIMESTAMP, 0, 0, 0)"
+            ), {"id": session_id.hex, "user": device.user_id.hex, "device": device.device_id.hex})
         migrate(self.database)
         self.database.assert_schema()
         with self.database.transaction() as repository:
-            restored = repository.get_assist_session(device.user_id, original.id)
-        self.assertEqual(restored.id, original.id)
+            restored = repository.get_assist_session(device.user_id, session_id)
+        self.assertEqual(restored.id, session_id)
         self.assertEqual(restored.state, "created")
         with self.database.engine.connect() as connection:
             self.assertEqual(connection.execute(text("SELECT count(*) FROM request_deduplications")).scalar(), 0)
@@ -73,6 +77,30 @@ class IdentityMigrationTests(unittest.TestCase):
             connection.execute(text("UPDATE alembic_version SET version_num='future'"))
         with self.assertRaises(RuntimeError):
             self.database.assert_schema()
+
+    def test_owner_migration_preserves_existing_session_and_idempotency(self) -> None:
+        migrate(self.database, "0004_session_expiry")
+        # 旧库不能通过新 ORM 读取尚未存在的列，用原 SQL 构造迁移前数据。
+        user_id, device_id, session_id, key = (uuid4().hex for _ in range(4))
+        with self.database.engine.begin() as connection:
+            connection.execute(text("INSERT INTO users VALUES (:id, 'issuer', 'subject', 'active', CURRENT_TIMESTAMP)"), {"id": user_id})
+            connection.execute(text(
+                "INSERT INTO devices (id, user_id, installation_id, label, app_version, platform, state, created_at) "
+                "VALUES (:id, :user, :installation, 'phone', '0.1.0', 'android', 'active', CURRENT_TIMESTAMP)"
+            ), {"id": device_id, "user": user_id, "installation": uuid4().hex})
+            connection.execute(text(
+                "INSERT INTO assist_sessions (id, user_id, device_id, state, started_at, frames_received, frames_processed, frames_dropped) "
+                "VALUES (:id, :user, :device, 'active', CURRENT_TIMESTAMP, 4, 3, 1)"
+            ), {"id": session_id, "user": user_id, "device": device_id})
+            connection.execute(text(
+                "INSERT INTO request_deduplications VALUES (:user, 'create_assist_session_v2', :key, :fingerprint, :session, CURRENT_TIMESTAMP, datetime(CURRENT_TIMESTAMP, '+1 day'))"
+            ), {"user": user_id, "key": key, "fingerprint": "a" * 64, "session": session_id})
+        migrate(self.database)
+        with self.database.engine.connect() as connection:
+            self.assertEqual(connection.execute(text("SELECT session_id FROM request_deduplications")).scalar_one(), session_id)
+            self.assertEqual(tuple(connection.execute(text(
+                "SELECT state, runtime_instance_id, frames_processed FROM assist_sessions"
+            )).one()), ("active", None, 3))
 
     def test_database_constraints_reject_invalid_states(self) -> None:
         migrate(self.database)

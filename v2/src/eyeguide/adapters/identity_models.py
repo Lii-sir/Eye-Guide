@@ -88,6 +88,7 @@ class AssistSessionRecord(IdentityBase):
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
     device_id: Mapped[UUID] = mapped_column(ForeignKey("devices.id"), index=True)
+    runtime_instance_id: Mapped[UUID | None] = mapped_column(ForeignKey("runtime_instances.id"), index=True)
     state: Mapped[str] = mapped_column(String(16))
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -112,3 +113,20 @@ class RequestDeduplicationRecord(IdentityBase):
     session_id: Mapped[UUID] = mapped_column(ForeignKey("assist_sessions.id", ondelete="CASCADE"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class RuntimeInstanceRecord(IdentityBase):
+    """租约状态不可由普通客户端设置，过期实例不会重新激活。"""
+
+    __tablename__ = "runtime_instances"
+    __table_args__ = (
+        Index("ix_runtime_instances_lease", "state", "lease_expires_at"),
+        CheckConstraint("state IN ('active', 'closed', 'expired')", name="ck_runtime_instances_state"),
+        CheckConstraint("lease_expires_at >= renewed_at", name="ck_runtime_instances_lease"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    state: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    renewed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    lease_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

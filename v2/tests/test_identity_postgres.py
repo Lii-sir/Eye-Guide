@@ -8,6 +8,7 @@ from sqlalchemy import create_engine, event, text
 
 from eyeguide.adapters.identity_store import IdentityDatabase
 from eyeguide.application.identity_service import IdentityService
+from eyeguide.application.runtime_instance import InstanceLeasePolicy, RuntimeInstanceService
 from eyeguide.domain.identity import IdentityError, VerifiedIdentity
 from identity_support import ISSUER, migrate
 
@@ -36,6 +37,8 @@ class PostgresIdentityTests(unittest.TestCase):
             migrate(database)
             database.assert_schema()
             service = IdentityService(database)
+            instance = RuntimeInstanceService(database, InstanceLeasePolicy())
+            instance.start()
             alice = VerifiedIdentity(ISSUER, "alice")
             bob = VerifiedIdentity(ISSUER, "bob")
             installation = uuid4()
@@ -51,9 +54,9 @@ class PostgresIdentityTests(unittest.TestCase):
                 self.assertEqual(retry.id, first_session.id)
                 second_session = repository.create_session_idempotently(user.user_id, device.device_id, uuid4(), "b" * 64)
             with database.transaction() as repository:
-                self.assertEqual(repository.mark_assist_session_active(user.user_id, first_session.id).state, "active")
+                self.assertEqual(repository.mark_assist_session_active(user.user_id, first_session.id, instance_id=instance.instance_id).state, "active")
             with database.transaction() as repository:
-                self.assertIsNone(repository.mark_assist_session_active(user.user_id, first_session.id))
+                self.assertIsNone(repository.mark_assist_session_active(user.user_id, first_session.id, instance_id=instance.instance_id))
             with database.transaction() as repository:
                 page = repository.list_assist_sessions(device.user_id, limit=1)
                 self.assertEqual(page[0].id, second_session.id)

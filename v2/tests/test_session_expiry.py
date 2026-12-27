@@ -16,6 +16,7 @@ from starlette.websockets import WebSocketDisconnect
 from eyeguide.adapters.identity_models import AssistSessionRecord
 from eyeguide.adapters.identity_store import IdentityDatabase
 from eyeguide.application.session_lifetime import SessionLifetimePolicy
+from eyeguide.application.runtime_instance import InstanceLeasePolicy
 from eyeguide.entrypoints.api.v2_app import create_app
 from identity_support import TokenFixture, migrate
 from test_connection_guard import ManualClock
@@ -35,6 +36,11 @@ class SessionExpiryTests(unittest.TestCase):
         self.headers = {"Authorization": "Bearer " + self.tokens.token()}
         self.clock = ManualClock()
 
+    def app(self, **options):
+        # 本组只验证未建流期限，较长实例租期避免测试时钟跳变混入实例过期。
+        return create_app(self.database, self.tokens.verifier, clock=self.clock,
+                          instance_policy=InstanceLeasePolicy(600, 60), **options)
+
     def session(self, client, headers=None, key=None, return_device=False):
         headers = headers or self.headers
         device_id = client.post("/api/v2/devices", headers=headers, json={
@@ -51,7 +57,7 @@ class SessionExpiryTests(unittest.TestCase):
             return {str(row.id): (row.state, row.end_reason) for row in rows}
 
     def test_created_session_expires_without_becoming_active(self):
-        with TestClient(create_app(self.database, self.tokens.verifier, clock=self.clock)) as client:
+        with TestClient(self.app()) as client:
             session_id = self.session(client)
             self.clock.wall += 61_000
             response = client.get(f"/api/v2/assist-sessions/{session_id}", headers=self.headers)
@@ -60,7 +66,7 @@ class SessionExpiryTests(unittest.TestCase):
             self.assertEqual(response.json()["end_reason"], "start_timeout")
 
     def test_expired_session_cannot_connect_but_fresh_session_can(self):
-        with TestClient(create_app(self.database, self.tokens.verifier, clock=self.clock)) as client:
+        with TestClient(self.app()) as client:
             session_id = self.session(client)
             self.clock.wall += 60_000
             with self.assertRaises(WebSocketDisconnect):
@@ -81,7 +87,7 @@ class SessionExpiryTests(unittest.TestCase):
             self.clock.wall += 61_000
             return await original(socket, *args, **kwargs)
 
-        with TestClient(create_app(self.database, self.tokens.verifier, clock=self.clock)) as client:
+        with TestClient(self.app()) as client:
             session_id = self.session(client)
             with patch.object(WebSocket, "accept", delayed_accept):
                 with client.websocket_connect(f"/api/v2/assist-sessions/{session_id}/stream", headers=self.headers) as ws:
@@ -90,13 +96,13 @@ class SessionExpiryTests(unittest.TestCase):
             self.assertEqual(self.states()[session_id], ("interrupted", "start_timeout"))
 
     def test_startup_recovers_only_unconnected_records_not_unknown_live_instances(self):
-        with TestClient(create_app(self.database, self.tokens.verifier, clock=self.clock)) as client:
+        with TestClient(self.app()) as client:
             created_id, active_id, stopping_id = (self.session(client) for number in range(3))
         with self.database.engine.begin() as connection:
             connection.execute(update(AssistSessionRecord).where(AssistSessionRecord.id == UUID(active_id)).values(state="active"))
             connection.execute(update(AssistSessionRecord).where(AssistSessionRecord.id == UUID(stopping_id)).values(state="stopping"))
         self.clock.wall += 61_000
-        with TestClient(create_app(self.database, self.tokens.verifier, clock=self.clock)):
+        with TestClient(self.app()):
             states = self.states()
             self.assertEqual(states[created_id], ("interrupted", "start_timeout"))
             self.assertEqual(states[active_id], ("active", None))
@@ -104,8 +110,7 @@ class SessionExpiryTests(unittest.TestCase):
 
     def test_periodic_expiry_runs_without_http_reads(self):
         policy = SessionLifetimePolicy(connect_timeout_seconds=0.1, sweep_interval_seconds=0.025)
-        with TestClient(create_app(self.database, self.tokens.verifier, clock=self.clock,
-                                  session_lifetime_policy=policy)) as client:
+        with TestClient(self.app(session_lifetime_policy=policy)) as client:
             session_id = self.session(client)
             self.clock.wall += 200
             deadline = time.monotonic() + 2
@@ -117,7 +122,7 @@ class SessionExpiryTests(unittest.TestCase):
             self.assertEqual(state, ("interrupted", "start_timeout"))
 
     def test_expired_idempotent_retry_does_not_create_or_revive_session(self):
-        with TestClient(create_app(self.database, self.tokens.verifier, clock=self.clock)) as client:
+        with TestClient(self.app()) as client:
             key = uuid4()
             device_id, session_id = self.session(client, key=key, return_device=True)
             self.clock.wall += 61_000
@@ -131,8 +136,7 @@ class SessionExpiryTests(unittest.TestCase):
     def test_lazy_expiry_only_mutates_authenticated_owner(self):
         policy = SessionLifetimePolicy(sweep_interval_seconds=60)
         bob = {"Authorization": "Bearer " + self.tokens.token("bob")}
-        with TestClient(create_app(self.database, self.tokens.verifier, clock=self.clock,
-                                  session_lifetime_policy=policy)) as client:
+        with TestClient(self.app(session_lifetime_policy=policy)) as client:
             alice_id, bob_id = self.session(client), self.session(client, bob)
             self.clock.wall += 61_000
             response = client.get("/api/v2/assist-sessions", headers=self.headers).json()
@@ -141,15 +145,17 @@ class SessionExpiryTests(unittest.TestCase):
             self.assertEqual(self.states()[bob_id], ("created", None))
 
     def test_expiry_and_activation_are_conditional_on_created_state(self):
-        with TestClient(create_app(self.database, self.tokens.verifier, clock=self.clock)) as client:
+        with TestClient(self.app()) as client:
+            instance = client.app.state.runtime_instance
+            owner = dict(instance_id=instance.instance_id, instance_now=instance.write_time())
             device_id, first = self.session(client, return_device=True)
             user_id = UUID(client.get("/api/v2/me", headers=self.headers).json()["user_id"])
             now = datetime.fromtimestamp(self.clock.wall / 1000, tz=timezone.utc)
             with self.database.transaction() as repository:
                 repository.expire_unconnected_sessions(now, now + timedelta(seconds=60), user_id)
-                self.assertIsNone(repository.mark_assist_session_active(user_id, UUID(first), created_after=now))
+                self.assertIsNone(repository.mark_assist_session_active(user_id, UUID(first), created_after=now, **owner))
             second = self.session(client)
             with self.database.transaction() as repository:
-                record = repository.mark_assist_session_active(user_id, UUID(second), created_after=now - timedelta(seconds=1))
+                record = repository.mark_assist_session_active(user_id, UUID(second), created_after=now - timedelta(seconds=1), **owner)
                 self.assertEqual(record.state, "active")
                 self.assertEqual(repository.expire_unconnected_sessions(now, now + timedelta(seconds=60), user_id), 0)
