@@ -3,367 +3,345 @@ package com.eyeguide.android.session
 import android.os.Build
 import android.os.SystemClock
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.Lifecycle
 import com.eyeguide.android.BuildConfig
-import com.eyeguide.android.capture.CameraFrameCapturer
-import com.eyeguide.android.network.EyeGuideApiClient
+import com.eyeguide.android.capture.FrameCapturer
+import com.eyeguide.android.network.ApiFailure
+import com.eyeguide.android.network.AssistApi
 import com.eyeguide.android.network.StreamCallbacks
-import com.eyeguide.android.protocol.ErrorMessage
-import com.eyeguide.android.protocol.FrameMessage
-import com.eyeguide.android.protocol.FrameResultMessage
-import com.eyeguide.android.protocol.PingMessage
-import com.eyeguide.android.protocol.ReadyMessage
-import com.eyeguide.android.protocol.RegisterDeviceRequest
-import com.eyeguide.android.protocol.StopMessage
+import com.eyeguide.android.protocol.*
 import com.eyeguide.android.speech.AlertDecider
-import com.eyeguide.android.speech.AndroidTtsSpeaker
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
+import com.eyeguide.android.speech.AssistSpeaker
+import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import okhttp3.WebSocket
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicLong
 
 /**
- * 核心会话控制器：协调设备注册、2.0 会话建连、心跳、采集、提醒决策与后台/锁屏停止。
+ * UI 操作在主线程调用，网络和摄像头回调也统一回到该线程。
+ * 每次连接失败即推进代次；旧回调不能参与下一条连接的状态、采集或播报。
  */
 class AssistSessionController(
-    private val apiClient: EyeGuideApiClient,
-    private val capturer: CameraFrameCapturer,
-    private val speaker: AndroidTtsSpeaker,
+    private val apiClient: AssistApi,
+    private val capturer: FrameCapturer,
+    private val speaker: AssistSpeaker,
     private val installationIdProvider: () -> String,
     private val alertDecider: AlertDecider = AlertDecider(),
+    dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val nowElapsedMs: () -> Long = { SystemClock.elapsedRealtime() },
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val _state = MutableStateFlow(AssistUiState())
     val state: StateFlow<AssistUiState> = _state.asStateFlow()
-
-    private val operationSeq = AtomicLong(0L)
-    private val messageSeq = AtomicLong(0L)
-    // 心跳与摄像头位于不同线程：序号分配和入发送队列必须保持同一个顺序。
-    private val messageSendLock = Any()
-
+    private var generation = 0L
+    private var wantsAssist = false
+    private var released = false
+    private var messageSeq = 0L
+    private var lastResultSeq = 0L
+    private var reconnectAttempts = 0
     private var registeredDeviceId: String? = null
     private var pendingCreationKey: String? = null
     private var activeWebSocket: WebSocket? = null
+    private var connectJob: Job? = null
+    private var readyJob: Job? = null
     private var heartbeatJob: Job? = null
     private var reconnectJob: Job? = null
-    private var currentLifecycleOwner: LifecycleOwner? = null
+    private var heartbeat: HeartbeatTracker? = null
+
+    private fun isCurrent(token: Long) = wantsAssist && !released && generation == token
+
+    private fun matchesStream(token: Long, sessionId: String, connectionId: String): Boolean {
+        val current = _state.value
+        return isCurrent(token) && current.shouldCaptureAndUpload &&
+            current.activeSessionId == sessionId && current.activeConnectionId == connectionId
+    }
 
     fun markSignedIn() {
-        _state.update {
-            it.copy(
-                lifecycle = AssistLifecycle.READY,
-                lastStatusText = "已就绪，点击开始辅助",
-                lastErrorMessage = null,
-            )
-        }
+        if (wantsAssist || released) return
+        registeredDeviceId = null // 配置/账户可能已更换，不能复用另一个账户的设备 ID。
+        _state.update { it.copy(lifecycle = AssistLifecycle.READY,
+            lastStatusText = "已就绪，点击开始辅助", lastErrorMessage = null) }
     }
 
     fun toggleMute() {
-        val nextMuted = !_state.value.isMuted
-        if (nextMuted) {
-            speaker.stop()
-        }
-        _state.update { it.copy(isMuted = nextMuted) }
+        val muted = !_state.value.isMuted
+        if (muted) speaker.stop()
+        _state.update { it.copy(isMuted = muted) }
     }
 
     fun startAssist(lifecycleOwner: LifecycleOwner) {
-        val current = _state.value.lifecycle
-        if (current == AssistLifecycle.STARTING || current == AssistLifecycle.RUNNING) return
-
-        currentLifecycleOwner = lifecycleOwner
-        val token = operationSeq.incrementAndGet()
+        if (wantsAssist || released || _state.value.lifecycle == AssistLifecycle.SIGNED_OUT) return
+        if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+        wantsAssist = true
+        reconnectAttempts = 0
         pendingCreationKey = UUID.randomUUID().toString()
-        reconnectJob?.cancel()
-        _state.update {
-            it.copy(
-                lifecycle = AssistLifecycle.STARTING,
-                cloudConnection = CloudConnectionState.CONNECTING,
-                lastStatusText = "正在连接辅助服务…",
-                lastErrorMessage = null,
-            )
-        }
-        scope.launch {
-            connectFlow(token, lifecycleOwner, attempt = 0)
+        val token = ++generation
+        _state.update { it.copy(lifecycle = AssistLifecycle.STARTING,
+            cloudConnection = CloudConnectionState.CONNECTING, lastHazardLevel = "unknown",
+            framesSent = 0, framesReceivedResults = 0, framesExpiredDropped = 0,
+            lastStatusText = "正在连接辅助服务…", lastErrorMessage = null) }
+        connectJob = scope.launch { connectFlow(token, lifecycleOwner) }
+    }
+
+    /** 尽力收尾最多等待 5 秒；release 取消 UI scope 也不会丢弃已知会话的停止请求。 */
+    private fun cleanupSession(sessionId: String, reason: String) {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(NonCancellable) {
+                withTimeoutOrNull(5_000L) {
+                    try { apiClient.stopSession(sessionId, reason) }
+                    catch (error: CancellationException) { throw error }
+                    catch (_: Exception) { /* 失败由服务端断连/租约超时兜底，不恢复旧流。 */ }
+                }
+            }
         }
     }
 
-    fun stopAssist(reason: String = "user_stop") {
-        // 递增操作代次，确保任何尚未完成的建连/重连回调被立即丢弃。
-        operationSeq.incrementAndGet()
-        pendingCreationKey = null
-        reconnectJob?.cancel()
-        heartbeatJob?.cancel()
+    private fun clearAttempt(reason: String) {
+        ++generation
+        connectJob?.cancel(); connectJob = null
+        reconnectJob?.cancel(); reconnectJob = null
+        readyJob?.cancel(); readyJob = null
+        heartbeatJob?.cancel(); heartbeatJob = null
+        heartbeat = null
         capturer.stop()
         speaker.stop()
         alertDecider.resetSession(null, null)
-
+        val previous = _state.value
         val ws = activeWebSocket
         activeWebSocket = null
-        val sessionId = _state.value.activeSessionId
-        val connectionId = _state.value.activeConnectionId
-
-        if (ws != null && sessionId != null && connectionId != null) {
-            runCatching {
-                synchronized(messageSendLock) {
-                    apiClient.sendStop(
-                        ws,
-                        StopMessage(
-                            sessionId = sessionId,
-                            connectionId = connectionId,
-                            seq = messageSeq.incrementAndGet(),
-                            reason = reason,
-                        ),
-                    )
-                }
-            }
-            ws.close(1000, reason)
+        if (ws != null && previous.activeSessionId != null && previous.activeConnectionId != null) {
+            runCatching { apiClient.sendStop(ws, StopMessage(sessionId = previous.activeSessionId,
+                connectionId = previous.activeConnectionId, seq = ++messageSeq, reason = reason)) }
         }
-        if (sessionId != null) {
-            scope.launch(Dispatchers.IO) {
-                runCatching { apiClient.stopSession(sessionId, reason) }
-            }
-        }
-
-        _state.update {
-            it.copy(
-                lifecycle = AssistLifecycle.STOPPED,
-                cloudConnection = CloudConnectionState.OFFLINE,
-                activeSessionId = null,
-                activeConnectionId = null,
-                lastStatusText = when (reason) {
-                    "app_background" -> "已切到后台，辅助已停止"
-                    "screen_locked" -> "屏幕已锁定，辅助已停止"
-                    else -> "辅助已停止，可重新开始"
-                },
-            )
-        }
+        // 立即丢弃旧发送队列，停止不能等待 WebSocket 关闭握手。HTTP 请求负责尽力收尾。
+        ws?.cancel()
+        previous.activeSessionId?.let { cleanupSession(it, reason) }
+        _state.update { it.copy(cloudConnection = CloudConnectionState.OFFLINE,
+            activeSessionId = null, activeConnectionId = null, capabilities = null, limits = null,
+            lastHazardLevel = "unknown") }
     }
 
-    private suspend fun connectFlow(token: Long, lifecycleOwner: LifecycleOwner, attempt: Int) {
+    fun stopAssist(reason: String = "user_stop") {
+        wantsAssist = false
+        pendingCreationKey = null
+        clearAttempt(reason)
+        _state.update { it.copy(lifecycle = AssistLifecycle.STOPPED, lastErrorMessage = null,
+            lastStatusText = when (reason) {
+                "app_background" -> "已切到后台，辅助已停止"
+                "screen_locked" -> "屏幕已锁定，辅助已停止"
+                else -> "辅助已停止，可重新开始"
+            }) }
+    }
+
+    private suspend fun connectFlow(token: Long, owner: LifecycleOwner) {
         try {
-            val deviceId = registeredDeviceId ?: apiClient.registerDevice(
-                RegisterDeviceRequest(
-                    installationId = installationIdProvider(),
-                    label = "${Build.MANUFACTURER} ${Build.MODEL}".take(64),
-                    appVersion = BuildConfig.VERSION_NAME,
-                )
-            ).deviceId.also { registeredDeviceId = it }
-
-            if (operationSeq.get() != token) return
-
-            runCatching { apiClient.getSettings() }.onSuccess { settings ->
-                speaker.setRate(settings.values.speechRate)
-                _state.update {
-                    it.copy(
-                        isMuted = !settings.values.speechEnabled,
-                        speechRate = settings.values.speechRate,
-                    )
-                }
+            val deviceId = registeredDeviceId ?: apiClient.registerDevice(RegisterDeviceRequest(
+                installationId = installationIdProvider(),
+                label = "${Build.MANUFACTURER} ${Build.MODEL}".take(64),
+                appVersion = BuildConfig.VERSION_NAME,
+            )).deviceId.also { if (isCurrent(token)) registeredDeviceId = it }
+            if (!isCurrent(token)) return
+            // 偏好获取失败可继续，但取消或身份撤销不能被当作可忽略的设置错误。
+            val settings = try { apiClient.getSettings() }
+            catch (error: CancellationException) { throw error }
+            catch (error: ApiFailure) { if (!error.retryable) throw error else null }
+            catch (_: Exception) { null }
+            if (!isCurrent(token)) return
+            settings?.let { value ->
+                speaker.setRate(value.values.speechRate)
+                _state.update { it.copy(isMuted = !value.values.speechEnabled, speechRate = value.values.speechRate) }
             }
-
-            if (operationSeq.get() != token) return
-            // 创建响应丢失时保留键重试；已建立会话后的重新建连才使用新键。
-            val creationKey = pendingCreationKey ?: UUID.randomUUID().toString().also { pendingCreationKey = it }
-            val session = apiClient.createSession(deviceId, creationKey)
-            if (operationSeq.get() != token) {
-                runCatching { apiClient.stopSession(session.sessionId, "user_stop") }
+            // 创建响应丢失保留键；拿到响应后若已停止，必须获取会话 ID 并清理。
+            val key = pendingCreationKey ?: UUID.randomUUID().toString().also { pendingCreationKey = it }
+            val session = withContext(NonCancellable) { apiClient.createSession(deviceId, key) }
+            if (!isCurrent(token)) {
+                cleanupSession(session.sessionId, "user_stop")
                 return
             }
-
             pendingCreationKey = null
-            synchronized(messageSendLock) { messageSeq.set(0L) }
-            activeWebSocket = apiClient.openSessionStream(
-                sessionId = session.sessionId,
-                callbacks = object : StreamCallbacks {
-                    override fun onReady(message: ReadyMessage) {
-                        if (operationSeq.get() != token) return
-                        alertDecider.resetSession(message.sessionId, message.connectionId)
-                        _state.update {
-                            it.copy(
-                                lifecycle = AssistLifecycle.RUNNING,
-                                cloudConnection = CloudConnectionState.ONLINE,
-                                capabilities = message.capabilities,
-                                limits = message.limits,
-                                activeSessionId = message.sessionId,
-                                activeConnectionId = message.connectionId,
-                                lastStatusText = "辅助运行中（后端：${message.capabilities.backend}）",
-                                lastErrorMessage = null,
-                            )
-                        }
-                        startHeartbeat(token, message)
-                        startCapture(token, lifecycleOwner, message)
-                    }
-
-                    override fun onFrameResult(message: FrameResultMessage) {
-                        if (operationSeq.get() != token) return
-                        val current = _state.value
-                        val ttlMs = current.limits?.resultTtlMs ?: 500.0
-                        val decision = alertDecider.evaluate(
-                            result = message,
-                            nowElapsedMs = SystemClock.elapsedRealtime(),
-                            resultTtlMs = ttlMs,
-                            isMuted = current.isMuted,
-                        )
-                        _state.update {
-                            it.copy(
-                                lastHazardLevel = message.hazardLevel,
-                                framesReceivedResults = it.framesReceivedResults + 1,
-                                framesExpiredDropped = it.framesExpiredDropped +
-                                    if (decision.dropReason == "expired_ttl") 1 else 0,
-                            )
-                        }
-                        if (decision.shouldSpeak && decision.text != null) {
-                            speaker.speak(decision.text, decision.interruptCurrent)
-                        }
-                    }
-
-                    override fun onServerError(message: ErrorMessage) {
-                        if (operationSeq.get() != token) return
-                        _state.update {
-                            it.copy(lastErrorMessage = "${message.error.code}: ${message.error.message}")
-                        }
-                    }
-
-                    override fun onClosed(reason: String) {
-                        if (operationSeq.get() != token) return
-                        scheduleReconnect(token, lifecycleOwner, attempt, reason)
-                    }
-
-                    override fun onFailure(throwable: Throwable) {
-                        if (operationSeq.get() != token) return
-                        scheduleReconnect(token, lifecycleOwner, attempt, throwable.message ?: "连接中断")
-                    }
-                },
-            )
-        } catch (err: Throwable) {
-            if (operationSeq.get() != token) return
-            scheduleReconnect(token, lifecycleOwner, attempt, err.message ?: "无法连接服务")
+            if (session.state != "created") {
+                cleanupSession(session.sessionId, "client_error")
+                reconnect(token, owner, "先前会话已失效，正在创建新会话")
+                return
+            }
+            messageSeq = 0L
+            _state.update { it.copy(activeSessionId = session.sessionId) }
+            activeWebSocket = apiClient.openSessionStream(session.sessionId, callbacks(token, owner, session.sessionId))
+            readyJob = scope.launch {
+                delay(15_000L)
+                if (isCurrent(token) && _state.value.activeConnectionId == null)
+                    reconnect(token, owner, "等待服务就绪超时")
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            if (isCurrent(token)) connectionFailure(token, owner, error)
         }
     }
 
-    private fun startHeartbeat(token: Long, ready: ReadyMessage) {
-        heartbeatJob?.cancel()
-        val intervalMs = ready.limits.heartbeatIntervalMs.toLong().coerceAtLeast(1_000L)
-        heartbeatJob = scope.launch(Dispatchers.IO) {
-            while (isActive && operationSeq.get() == token) {
-                delay(intervalMs)
-                val ws = activeWebSocket ?: break
-                synchronized(messageSendLock) {
-                    if (operationSeq.get() == token) {
-                        apiClient.sendPing(
-                            ws,
-                            PingMessage(
-                                sessionId = ready.sessionId,
-                                connectionId = ready.connectionId,
-                                seq = messageSeq.incrementAndGet(),
-                                nonce = UUID.randomUUID().toString(),
-                            ),
-                        )
+    private fun callbacks(token: Long, owner: LifecycleOwner, expectedSession: String) = object : StreamCallbacks {
+        override fun onReady(message: ReadyMessage) { scope.launch {
+            if (!isCurrent(token)) return@launch
+            if (message.protocolVersion != "2.0" || message.sessionId != expectedSession || message.seq != 0L ||
+                message.connectionId.isBlank() || _state.value.activeConnectionId != null || !validLimits(message.limits)) {
+                fail(token, "服务会话参数不符合协议，请检查服务版本")
+                return@launch
+            }
+            readyJob?.cancel(); readyJob = null
+            lastResultSeq = 0L
+            alertDecider.resetSession(message.sessionId, message.connectionId)
+            heartbeat = HeartbeatTracker(message.sessionId, message.connectionId,
+                message.limits.idleTimeoutMs.toLong(), nowElapsedMs())
+            _state.update { it.copy(lifecycle = AssistLifecycle.RUNNING, cloudConnection = CloudConnectionState.ONLINE,
+                activeConnectionId = message.connectionId, capabilities = message.capabilities, limits = message.limits,
+                lastStatusText = "辅助运行中（后端：${message.capabilities.backend}）", lastErrorMessage = null) }
+            startHeartbeat(token, owner, message)
+            startCapture(token, owner, message)
+        } }
+
+        override fun onPong(message: PongMessage) { scope.launch {
+            if (!matchesStream(token, message.sessionId, message.connectionId)) return@launch
+            val tracker = heartbeat ?: return@launch
+            if (tracker.remainingMs(nowElapsedMs()) == 0L) reconnect(token, owner, "心跳应答超时，实时分析暂不可用")
+            else tracker.confirm(message, nowElapsedMs())
+        } }
+
+        override fun onFrameResult(message: FrameResultMessage) { scope.launch {
+            if (!matchesStream(token, message.sessionId, message.connectionId) ||
+                message.protocolVersion != "2.0" || message.seq <= lastResultSeq) return@launch
+            if (heartbeat?.remainingMs(nowElapsedMs()) == 0L) {
+                reconnect(token, owner, "心跳应答超时，实时分析暂不可用")
+                return@launch
+            }
+            lastResultSeq = message.seq
+            val current = _state.value
+            val decision = alertDecider.evaluate(message, nowElapsedMs(), current.limits?.resultTtlMs ?: 500.0, current.isMuted)
+            _state.update { it.copy(framesReceivedResults = it.framesReceivedResults + 1,
+                framesExpiredDropped = it.framesExpiredDropped + if (decision.dropReason == "expired_ttl") 1 else 0,
+                lastHazardLevel = if (decision.dropReason == "expired_ttl" || message.status != "ok") "unknown" else message.hazardLevel) }
+            if (decision.shouldSpeak) decision.text?.let { speaker.speak(it, decision.interruptCurrent) }
+        } }
+
+        override fun onServerError(message: ErrorMessage) { scope.launch {
+            if (!isCurrent(token) || message.protocolVersion != "2.0" || message.sessionId != expectedSession ||
+                (_state.value.activeConnectionId != null && message.connectionId != _state.value.activeConnectionId)) return@launch
+            when (message.error.code) {
+                "AUTH_REQUIRED", "AUTH_EXPIRED", "FORBIDDEN", "DEVICE_REVOKED" ->
+                    fail(token, "登录或设备授权已失效，请检查配置后重试")
+                "SESSION_CLOSED", "CONNECTION_CONFLICT", "INTERNAL_ERROR" -> reconnect(token, owner, "服务会话已中断，正在重新连接")
+                else -> _state.update { it.copy(lastErrorMessage = "${message.error.code}: ${message.error.message}") }
+            }
+        } }
+
+        override fun onStopped(message: StoppedMessage) { scope.launch {
+            if (message.protocolVersion == "2.0" && matchesStream(token, message.sessionId, message.connectionId)) stopAssist()
+        } }
+        override fun onClosed(reason: String) { scope.launch {
+            if (isCurrent(token)) reconnect(token, owner, reason)
+        } }
+        override fun onFailure(throwable: Throwable) { scope.launch {
+            if (isCurrent(token)) connectionFailure(token, owner, throwable)
+        } }
+    }
+
+    private fun validLimits(limits: SessionLimits): Boolean =
+        limits.heartbeatIntervalMs.isFinite() && limits.idleTimeoutMs.isFinite() &&
+            limits.heartbeatIntervalMs >= 1.0 && limits.idleTimeoutMs < Long.MAX_VALUE.toDouble() &&
+            limits.idleTimeoutMs.toLong() > limits.heartbeatIntervalMs.toLong() &&
+            limits.uploadFpsLimit.isFinite() && limits.uploadFpsLimit > 0 &&
+            limits.resultTtlMs.isFinite() && limits.resultTtlMs > 0
+
+    private fun startHeartbeat(token: Long, owner: LifecycleOwner, ready: ReadyMessage) {
+        val tracker = heartbeat ?: return
+        val interval = ready.limits.heartbeatIntervalMs.toLong()
+        heartbeatJob = scope.launch {
+            var lastPingAt = nowElapsedMs()
+            while (isCurrent(token)) {
+                delay(minOf((interval - (nowElapsedMs() - lastPingAt)).coerceAtLeast(1L),
+                    tracker.remainingMs(nowElapsedMs()).coerceAtLeast(1L)))
+                if (!isCurrent(token)) break
+                if (tracker.remainingMs(nowElapsedMs()) == 0L) {
+                    reconnect(token, owner, "心跳应答超时，实时分析暂不可用")
+                    break
+                }
+                if (nowElapsedMs() - lastPingAt >= interval) {
+                    val ws = activeWebSocket ?: break
+                    val seq = ++messageSeq
+                    val nonce = UUID.randomUUID().toString()
+                    tracker.sent(seq, nonce)
+                    val sent = runCatching { apiClient.sendPing(ws, PingMessage(sessionId = ready.sessionId,
+                        connectionId = ready.connectionId, seq = seq, nonce = nonce)) }.getOrDefault(false)
+                    if (!sent) {
+                        reconnect(token, owner, "心跳发送失败，正在恢复连接")
+                        break
                     }
+                    lastPingAt = nowElapsedMs()
                 }
             }
         }
     }
 
-    private fun startCapture(token: Long, lifecycleOwner: LifecycleOwner, ready: ReadyMessage) {
-        capturer.start(
-            lifecycleOwner = lifecycleOwner,
-            uploadFpsLimit = ready.limits.uploadFpsLimit,
-            onFrame = { frame ->
-                if (operationSeq.get() != token) return@start
-                val ws = activeWebSocket ?: return@start
-                val sent = synchronized(messageSendLock) {
-                    if (operationSeq.get() != token) return@start
-                    apiClient.sendFrame(
-                        ws,
-                        FrameMessage(
-                            sessionId = ready.sessionId,
-                            connectionId = ready.connectionId,
-                            seq = messageSeq.incrementAndGet(),
-                            frameId = UUID.randomUUID().toString(),
-                            capturedElapsedMs = frame.capturedElapsedMs,
-                            width = frame.width,
-                            height = frame.height,
-                            imageJpegB64 = frame.jpegBase64,
-                        ),
-                    )
+    private fun startCapture(token: Long, owner: LifecycleOwner, ready: ReadyMessage) {
+        try {
+            capturer.start(owner, ready.limits.uploadFpsLimit, onFrame = { frame -> scope.launch {
+                if (!matchesStream(token, ready.sessionId, ready.connectionId)) return@launch
+                if (heartbeat?.remainingMs(nowElapsedMs()) == 0L) {
+                    reconnect(token, owner, "心跳应答超时，实时分析暂不可用")
+                    return@launch
                 }
-                if (sent) {
-                    _state.update { it.copy(framesSent = it.framesSent + 1) }
-                }
-            },
-            onError = { err ->
-                if (operationSeq.get() != token) return@start
-                stopAssist("client_error")
-                _state.update {
-                    it.copy(
-                        lifecycle = AssistLifecycle.ERROR,
-                        lastStatusText = "摄像头初始化失败",
-                        lastErrorMessage = err.message,
-                    )
-                }
-            },
-        )
+                val ws = activeWebSocket ?: return@launch
+                val sent = runCatching { apiClient.sendFrame(ws, FrameMessage(sessionId = ready.sessionId,
+                    connectionId = ready.connectionId, seq = ++messageSeq, frameId = UUID.randomUUID().toString(),
+                    capturedElapsedMs = frame.capturedElapsedMs, width = frame.width,
+                    height = frame.height, imageJpegB64 = frame.jpegBase64)) }.getOrDefault(false)
+                if (sent) _state.update { it.copy(framesSent = it.framesSent + 1) }
+                else reconnect(token, owner, "画面发送失败，正在恢复连接")
+            } }, onError = { scope.launch {
+                if (isCurrent(token)) fail(token, "摄像头采集失败，请检查相机权限后重试")
+            } })
+        } catch (_: Exception) {
+            fail(token, "摄像头初始化失败，请检查相机权限后重试")
+        }
     }
 
-    private fun scheduleReconnect(
-        token: Long,
-        lifecycleOwner: LifecycleOwner,
-        attempt: Int,
-        reason: String,
-    ) {
-        heartbeatJob?.cancel()
-        capturer.stop()
-        activeWebSocket = null
-        alertDecider.resetSession(null, null)
+    private fun connectionFailure(token: Long, owner: LifecycleOwner, error: Throwable) {
+        if (error is ApiFailure && !error.retryable && error.code !in setOf("SESSION_CLOSED", "CONNECTION_CONFLICT"))
+            fail(token, error.message ?: "连接失败，请检查配置")
+        else reconnect(token, owner, (error as? ApiFailure)?.message ?: "网络连接中断，请检查网络")
+    }
 
-        val maxAttempts = 3
-        if (attempt >= maxAttempts) {
-            _state.update {
-                it.copy(
-                    lifecycle = AssistLifecycle.ERROR,
-                    cloudConnection = CloudConnectionState.OFFLINE,
-                    activeSessionId = null,
-                    activeConnectionId = null,
-                    lastStatusText = "连接中断，请检查网络后重试",
-                    lastErrorMessage = reason,
-                )
-            }
-            speaker.speak("实时分析不可用，连接已断开", interrupt = true)
+    private fun reconnect(token: Long, owner: LifecycleOwner, reason: String) {
+        if (!isCurrent(token)) return
+        clearAttempt("client_error")
+        if (reconnectAttempts >= 3) {
+            fail(generation, "连接中断，自动重连已达上限，请检查网络后重新开始")
             return
         }
-
-        val backoffMs = (1_000L shl attempt).coerceAtMost(8_000L)
-        _state.update {
-            it.copy(
-                cloudConnection = CloudConnectionState.RECONNECTING,
-                activeSessionId = null,
-                activeConnectionId = null,
-                lastStatusText = "网络波动，正在重连（第 ${attempt + 1}/$maxAttempts 次）…",
-                lastErrorMessage = reason,
-            )
-        }
-        reconnectJob?.cancel()
+        val waitMs = 1_000L shl reconnectAttempts++
+        val nextToken = generation
+        _state.update { it.copy(lifecycle = AssistLifecycle.STARTING, cloudConnection = CloudConnectionState.RECONNECTING,
+            lastStatusText = "连接中断，正在重连（第 $reconnectAttempts/3 次）…", lastErrorMessage = reason) }
         reconnectJob = scope.launch {
-            delay(backoffMs)
-            if (operationSeq.get() == token) {
-                connectFlow(token, lifecycleOwner, attempt + 1)
-            }
+            delay(waitMs)
+            if (isCurrent(nextToken)) connectJob = scope.launch { connectFlow(nextToken, owner) }
         }
+    }
+
+    private fun fail(token: Long, message: String) {
+        if (!isCurrent(token)) return
+        wantsAssist = false
+        pendingCreationKey = null
+        clearAttempt("client_error")
+        _state.update { it.copy(lifecycle = AssistLifecycle.ERROR, lastStatusText = message, lastErrorMessage = message) }
     }
 
     fun release() {
-        stopAssist("user_stop")
+        if (released) return
+        stopAssist()
+        released = true
         capturer.release()
         speaker.release()
         scope.cancel()

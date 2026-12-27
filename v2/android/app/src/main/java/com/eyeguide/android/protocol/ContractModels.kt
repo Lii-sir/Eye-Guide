@@ -202,3 +202,24 @@ data class ErrorMessage(
     val seq: Long,
     val error: ApiError,
 )
+
+@Serializable
+data class PongMessage(
+    val type: String,
+    @SerialName("protocol_version") val protocolVersion: String,
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("connection_id") val connectionId: String,
+    val seq: Long,
+    val nonce: String,
+    @SerialName("server_time") val serverTime: String,
+)
+
+@Serializable
+data class StoppedMessage(
+    val type: String,
+    @SerialName("protocol_version") val protocolVersion: String,
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("connection_id") val connectionId: String,
+    val seq: Long,
+    val state: String,
+)

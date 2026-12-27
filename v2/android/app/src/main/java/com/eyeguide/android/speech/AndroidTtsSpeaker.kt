@@ -4,7 +4,14 @@ import android.content.Context
 import android.speech.tts.TextToSpeech
 import java.util.Locale
 
-class AndroidTtsSpeaker(context: Context) : TextToSpeech.OnInitListener {
+interface AssistSpeaker {
+    fun setRate(rate: Float)
+    fun speak(text: String, interrupt: Boolean)
+    fun stop()
+    fun release()
+}
+
+class AndroidTtsSpeaker(context: Context) : TextToSpeech.OnInitListener, AssistSpeaker {
     private var tts: TextToSpeech? = TextToSpeech(context.applicationContext, this)
     @Volatile
     private var ready: Boolean = false
@@ -21,22 +28,22 @@ class AndroidTtsSpeaker(context: Context) : TextToSpeech.OnInitListener {
         }
     }
 
-    fun setRate(rate: Float) {
+    override fun setRate(rate: Float) {
         speechRate = rate.coerceIn(0.5f, 2.0f)
         tts?.setSpeechRate(speechRate)
     }
 
-    fun speak(text: String, interrupt: Boolean) {
+    override fun speak(text: String, interrupt: Boolean) {
         if (!ready) return
         val mode = if (interrupt) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
         tts?.speak(text, mode, null, "eyeguide-${System.nanoTime()}")
     }
 
-    fun stop() {
+    override fun stop() {
         tts?.stop()
     }
 
-    fun release() {
+    override fun release() {
         tts?.stop()
         tts?.shutdown()
         tts = null

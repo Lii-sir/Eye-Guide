@@ -16,6 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
 import com.eyeguide.android.capture.CameraFrameCapturer
 import com.eyeguide.android.network.EyeGuideApiClient
 import com.eyeguide.android.session.AssistLifecycle
@@ -28,11 +29,14 @@ class MainActivity : ComponentActivity() {
     private var serverUrl: String = "https://127.0.0.1:8000"
     private var accessToken: String = ""
     private lateinit var controller: AssistSessionController
+    private var startAfterPermission = false
 
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) {
+        val requested = startAfterPermission
+        startAfterPermission = false
+        if (granted && requested && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             controller.startAssist(this)
         }
     }
@@ -86,7 +90,10 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onStartClick = { requestCameraAndStart() },
-                    onStopClick = { controller.stopAssist("user_stop") },
+                    onStopClick = {
+                        startAfterPermission = false
+                        controller.stopAssist("user_stop")
+                    },
                     onToggleMute = { controller.toggleMute() },
                 )
             }
@@ -99,11 +106,13 @@ class MainActivity : ComponentActivity() {
         if (granted) {
             controller.startAssist(this)
         } else {
+            startAfterPermission = true
             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
 
     override fun onStop() {
+        startAfterPermission = false
         super.onStop()
         // P0 约束：进入后台或锁屏立即停止采集、播报与连接，返回后由用户主动重新开始。
         val current = controller.state.value.lifecycle

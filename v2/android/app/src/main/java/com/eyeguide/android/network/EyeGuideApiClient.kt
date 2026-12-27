@@ -1,24 +1,13 @@
 package com.eyeguide.android.network
 
-import com.eyeguide.android.protocol.CreateSessionRequest
-import com.eyeguide.android.protocol.DeviceView
-import com.eyeguide.android.protocol.ErrorMessage
-import com.eyeguide.android.protocol.FrameMessage
-import com.eyeguide.android.protocol.FrameResultMessage
-import com.eyeguide.android.protocol.PingMessage
-import com.eyeguide.android.protocol.ReadyMessage
-import com.eyeguide.android.protocol.RegisterDeviceRequest
-import com.eyeguide.android.protocol.SessionView
-import com.eyeguide.android.protocol.SettingsUpdateRequest
-import com.eyeguide.android.protocol.SettingsView
-import com.eyeguide.android.protocol.StopMessage
-import com.eyeguide.android.protocol.StopSessionRequest
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import com.eyeguide.android.protocol.*
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -29,141 +18,149 @@ import okhttp3.WebSocketListener
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 interface StreamCallbacks {
     fun onReady(message: ReadyMessage)
+    fun onPong(message: PongMessage)
     fun onFrameResult(message: FrameResultMessage)
     fun onServerError(message: ErrorMessage)
+    fun onStopped(message: StoppedMessage)
     fun onClosed(reason: String)
     fun onFailure(throwable: Throwable)
 }
 
+/** 控制器只依赖这几个网络动作，测试无需真实服务和 Android 网络环境。 */
+interface AssistApi {
+    suspend fun registerDevice(request: RegisterDeviceRequest): DeviceView
+    suspend fun createSession(deviceId: String, idempotencyKey: String): SessionView
+    suspend fun getSettings(): SettingsView
+    suspend fun stopSession(sessionId: String, reason: String): SessionView
+    fun openSessionStream(sessionId: String, callbacks: StreamCallbacks): WebSocket
+    fun sendFrame(ws: WebSocket, message: FrameMessage): Boolean
+    fun sendPing(ws: WebSocket, message: PingMessage): Boolean
+    fun sendStop(ws: WebSocket, message: StopMessage): Boolean
+}
+
+class ApiFailure(val code: String, message: String, val retryable: Boolean) : IOException(message)
+
 class EyeGuideApiClient(
     private val baseUrlProvider: () -> String,
     private val tokenProvider: () -> String?,
-) {
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
-
+) : AssistApi {
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(15, TimeUnit.SECONDS)
         .build()
-
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
-    private fun requireToken(): String =
-        tokenProvider()?.takeIf { it.isNotBlank() }
-            ?: throw IOException("未配置访问令牌")
+    private fun requireToken(): String = tokenProvider()?.takeIf { it.isNotBlank() }
+        ?: throw ApiFailure("AUTH_REQUIRED", "请先配置有效的访问令牌", false)
 
-    private fun normalizeBaseUrl(): String =
-        baseUrlProvider().trim().trimEnd('/')
+    private fun request(path: String): Request.Builder = Request.Builder()
+        .url("${baseUrlProvider().trim().trimEnd('/')}$path")
+        .header("Authorization", "Bearer ${requireToken()}")
 
-    suspend fun registerDevice(request: RegisterDeviceRequest): DeviceView = withContext(Dispatchers.IO) {
+    override suspend fun registerDevice(request: RegisterDeviceRequest): DeviceView =
         postJson("/api/v2/devices", json.encodeToString(request))
-    }
 
-    suspend fun createSession(
-        deviceId: String,
-        idempotencyKey: String = UUID.randomUUID().toString(),
-    ): SessionView = withContext(Dispatchers.IO) {
-        val body = json.encodeToString(CreateSessionRequest(deviceId = deviceId))
-        // 同一次创建操作重试必须沿用同一个键，避免响应丢失后产生重复会话。
-        postJson("/api/v2/assist-sessions", body, idempotencyKey)
-    }
+    override suspend fun createSession(deviceId: String, idempotencyKey: String): SessionView =
+        postJson("/api/v2/assist-sessions", json.encodeToString(CreateSessionRequest(deviceId)), idempotencyKey)
 
-    suspend fun stopSession(sessionId: String, reason: String): SessionView = withContext(Dispatchers.IO) {
-        val body = json.encodeToString(StopSessionRequest(reason = reason))
-        postJson("/api/v2/assist-sessions/$sessionId/stop", body)
-    }
+    override suspend fun stopSession(sessionId: String, reason: String): SessionView =
+        postJson("/api/v2/assist-sessions/$sessionId/stop", json.encodeToString(StopSessionRequest(reason)))
 
-    suspend fun getSettings(): SettingsView = withContext(Dispatchers.IO) {
-        val req = Request.Builder()
-            .url("${normalizeBaseUrl()}/api/v2/settings")
-            .header("Authorization", "Bearer ${requireToken()}")
-            .get()
-            .build()
-        httpClient.newCall(req).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}: $raw")
-            json.decodeFromString<SettingsView>(raw)
+    override suspend fun getSettings(): SettingsView = execute(request("/api/v2/settings").get().build())
+
+    suspend fun updateSettings(update: SettingsUpdateRequest): SettingsView = execute(
+        request("/api/v2/settings").put(json.encodeToString(update).toRequestBody(jsonMediaType)).build()
+    )
+
+    private fun httpFailure(response: Response, raw: String = ""): ApiFailure {
+        val error = runCatching { json.decodeFromString<ErrorResponse>(raw).error }.getOrNull()
+        val retryable = response.code == 429 || response.code >= 500
+        val code = error?.code ?: when (response.code) {
+            401 -> "AUTH_REQUIRED"
+            403 -> "FORBIDDEN"
+            409 -> "CONNECTION_CONFLICT"
+            429 -> "BUSY"
+            else -> "HTTP_ERROR"
         }
+        // 不把整段响应体、HTML、连接串或网络异常原文带进界面。
+        return ApiFailure(code, when (response.code) {
+            401 -> "登录已失效，请更新访问令牌后重试"
+            403 -> "账户或设备无访问权限，请检查配置"
+            409 -> "先前会话不可用，需要重新建立会话"
+            429 -> "服务繁忙，请稍后重试"
+            else -> "辅助服务暂时不可用（HTTP ${response.code}）"
+        }, error?.retryable ?: retryable)
     }
 
-    suspend fun updateSettings(update: SettingsUpdateRequest): SettingsView = withContext(Dispatchers.IO) {
-        val req = Request.Builder()
-            .url("${normalizeBaseUrl()}/api/v2/settings")
-            .header("Authorization", "Bearer ${requireToken()}")
-            .put(json.encodeToString(update).toRequestBody(jsonMediaType))
-            .build()
-        httpClient.newCall(req).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}: $raw")
-            json.decodeFromString<SettingsView>(raw)
+    private suspend fun executeBody(request: Request): String =
+        suspendCancellableCoroutine { continuation ->
+            val call = httpClient.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, error: IOException) {
+                    continuation.resumeWithException(error)
+                }
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        val body = response.use {
+                            val body = it.body?.string().orEmpty()
+                            if (!it.isSuccessful) throw httpFailure(it, body)
+                            body
+                        }
+                        continuation.resume(body)
+                    } catch (error: Exception) {
+                        continuation.resumeWithException(error)
+                    }
+                }
+            })
         }
+
+    private suspend inline fun <reified T> execute(request: Request): T =
+        json.decodeFromString<T>(executeBody(request))
+
+    private suspend inline fun <reified T> postJson(path: String, payload: String, key: String? = null): T {
+        val builder = request(path).post(payload.toRequestBody(jsonMediaType))
+        if (key != null) builder.header("Idempotency-Key", key)
+        return execute(builder.build())
     }
 
-    fun openSessionStream(sessionId: String, callbacks: StreamCallbacks): WebSocket {
-        val base = normalizeBaseUrl()
-        val wsBase = when {
-            base.startsWith("https://") -> "wss://" + base.removePrefix("https://")
-            base.startsWith("http://") -> "ws://" + base.removePrefix("http://")
-            else -> base
-        }
-        val req = Request.Builder()
-            .url("$wsBase/api/v2/assist-sessions/$sessionId/stream")
-            .header("Authorization", "Bearer ${requireToken()}")
-            .build()
-
-        return httpClient.newWebSocket(req, object : WebSocketListener() {
+    override fun openSessionStream(sessionId: String, callbacks: StreamCallbacks): WebSocket {
+        val request = request("/api/v2/assist-sessions/$sessionId/stream").build()
+        // OkHttp 支持把 HTTP(S) 请求升级为 WebSocket，无需在配置里保存另一套 URL。
+        return httpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {
-                runCatching {
-                    val type = json.parseToJsonElement(text).jsonObject["type"]?.jsonPrimitive?.content
-                    when (type) {
+                try {
+                    when (json.parseToJsonElement(text).jsonObject["type"]?.jsonPrimitive?.content) {
                         "session.ready" -> callbacks.onReady(json.decodeFromString<ReadyMessage>(text))
+                        "pong" -> callbacks.onPong(json.decodeFromString<PongMessage>(text))
                         "frame.result" -> callbacks.onFrameResult(json.decodeFromString<FrameResultMessage>(text))
                         "error" -> callbacks.onServerError(json.decodeFromString<ErrorMessage>(text))
-                        // frame.accepted / frame.dropped / pong / session.stopped 按需扩展指标统计
+                        "session.stopped" -> callbacks.onStopped(json.decodeFromString<StoppedMessage>(text))
+                        // accepted/dropped 不改变客户端的存活证明，也不触发播报。
                     }
-                }.onFailure { err ->
-                    callbacks.onFailure(err)
+                } catch (error: Exception) {
+                    callbacks.onFailure(ApiFailure("BAD_MESSAGE", "服务响应格式不符合协议", false))
                 }
             }
-
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 webSocket.close(code, reason)
-                callbacks.onClosed(reason.ifBlank { "closed($code)" })
+                callbacks.onClosed("服务连接已关闭")
             }
-
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                callbacks.onFailure(t)
+                callbacks.onFailure(if (response != null) httpFailure(response) else t)
             }
         })
     }
 
-    fun sendFrame(ws: WebSocket, message: FrameMessage): Boolean =
-        ws.send(json.encodeToString(message))
-
-    fun sendPing(ws: WebSocket, message: PingMessage): Boolean =
-        ws.send(json.encodeToString(message))
-
-    fun sendStop(ws: WebSocket, message: StopMessage): Boolean =
-        ws.send(json.encodeToString(message))
-
-    private inline fun <reified T> postJson(path: String, payload: String, idempotencyKey: String? = null): T {
-        val builder = Request.Builder()
-            .url("${normalizeBaseUrl()}$path")
-            .header("Authorization", "Bearer ${requireToken()}")
-            .post(payload.toRequestBody(jsonMediaType))
-        if (idempotencyKey != null) builder.header("Idempotency-Key", idempotencyKey)
-        val req = builder.build()
-        httpClient.newCall(req).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}: $raw")
-            return json.decodeFromString<T>(raw)
-        }
-    }
+    override fun sendFrame(ws: WebSocket, message: FrameMessage): Boolean = ws.send(json.encodeToString(message))
+    override fun sendPing(ws: WebSocket, message: PingMessage): Boolean = ws.send(json.encodeToString(message))
+    override fun sendStop(ws: WebSocket, message: StopMessage): Boolean = ws.send(json.encodeToString(message))
 }
