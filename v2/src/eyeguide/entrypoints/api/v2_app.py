@@ -30,6 +30,7 @@ from eyeguide.entrypoints.api.service_config import ServiceConfig
 from eyeguide.entrypoints.api.v2_sessions import build_v2_session_router
 from eyeguide.ports.identity import TokenVerifier
 from eyeguide.runtime.session_manager import SessionManager
+from eyeguide.runtime.session_finalizers import SessionFinalizers
 
 
 def create_app(
@@ -47,6 +48,7 @@ def create_app(
     clock = SystemClock()
     manager = session_manager or SessionManager(FakeVisionPipeline, clock)
     session_service = SessionService(clock)
+    finalizers = SessionFinalizers()
     bearer = HTTPBearer(auto_error=False, scheme_name="accessToken")
 
     @asynccontextmanager
@@ -56,6 +58,8 @@ def create_app(
             await asyncio.to_thread(database.assert_schema)
             yield
         finally:
+            # 数据库关闭前先等待收尾；超时如实失败，不提前销毁仍被收尾使用的连接池。
+            await finalizers.drain()
             if owns_database:
                 database.close()
 
@@ -63,6 +67,7 @@ def create_app(
     # 通配 4XX 避免框架自动文档额外宣称默认 422，而实际校验错误统一返回 400。
     errors["4XX"] = {"model": ErrorResponse}
     app = FastAPI(title="EyeGuide authenticated API", version="2.0.0", lifespan=lifespan, responses=errors)
+    app.state.session_finalizers = finalizers
 
     def error_response(request: Request, status: int, code: str, message: str, retryable: bool = False) -> JSONResponse:
         body = ErrorResponse(error=ApiError(
@@ -155,7 +160,7 @@ def create_app(
         )
 
     app.include_router(
-        build_v2_session_router(service, database, verifier, current_identity, manager, session_service)
+        build_v2_session_router(service, database, verifier, current_identity, manager, session_service, finalizers)
     )
 
     return app

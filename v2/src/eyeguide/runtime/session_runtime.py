@@ -113,7 +113,9 @@ class SessionRuntime:
         """幂等发起停止；返回 False 表示仍在停止中，而非资源已经释放。"""
         if self.state is SessionState.ACTIVE:
             self.state = SessionState.STOPPING
-            await self._slot.close()
+            discarded = await self._slot.close()
+            if discarded is not None:
+                self.dropped_pending_frames += 1
         if self.state is SessionState.STOPPED:
             return True
         try:

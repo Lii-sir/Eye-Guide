@@ -191,10 +191,20 @@ class SqlIdentityRepository:
             .where(AssistSessionRecord.id == session_id, AssistSessionRecord.user_id == user_id)
             .with_for_update()
         )
-        if record is None or record.state in ("ended", "interrupted"):
+        if record is None or record.state in ("stopping", "ended", "interrupted"):
             return record
         record.state = "active"
         self._session.flush()
+        return record
+
+    def mark_assist_session_stopping(self, user_id: UUID, session_id: UUID) -> AssistSessionRecord | None:
+        """只标记停止中；结束时间、结束原因和最终计数等真实执行完成后再写。"""
+        record = self._session.scalar(select(AssistSessionRecord).where(
+            AssistSessionRecord.id == session_id, AssistSessionRecord.user_id == user_id
+        ).with_for_update())
+        if record is not None and record.state not in ("ended", "interrupted"):
+            record.state = "stopping"
+            self._session.flush()
         return record
 
     def finish_assist_session(

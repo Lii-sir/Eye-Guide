@@ -34,11 +34,13 @@ class LatestFrameSlot:
             self._event.clear()
             return job
 
-    async def close(self) -> None:
+    async def close(self) -> FrameJob | None:
         """清空等待帧并唤醒 worker，由运行时的停止状态终止处理循环。"""
         async with self._lock:
+            discarded = self._pending
             self._pending = None
             self._event.set()
+            return discarded
 
     @property
     def pending_count(self) -> int:

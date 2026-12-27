@@ -8,11 +8,13 @@ import binascii
 import hashlib
 import json
 from datetime import datetime, timezone
+from dataclasses import dataclass
 from typing import Any, Callable
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, Query, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
+from starlette.websockets import WebSocketState
 
 from eyeguide.adapters.identity_models import AssistSessionRecord
 from eyeguide.adapters.identity_store import IdentityDatabase
@@ -48,6 +50,7 @@ from eyeguide.domain.session import FrameJob, FrameOutput
 from eyeguide.ports.identity import TokenVerifier
 from eyeguide.runtime.session_manager import SessionManager
 from eyeguide.runtime.session_runtime import SessionRuntime
+from eyeguide.runtime.session_finalizers import SessionFinalizers
 
 
 DEFAULT_LIMITS = SessionLimits(
@@ -60,6 +63,40 @@ DEFAULT_LIMITS = SessionLimits(
     heartbeat_interval_ms=5_000.0,
     idle_timeout_ms=15_000.0,
 )
+_STOP_RECEIVING = object()
+
+
+@dataclass
+class LiveSession:
+    user_id: UUID
+    session_id: UUID
+    connection_id: UUID
+    runtime: SessionRuntime
+    stop_event: asyncio.Event
+    end_reason: EndReason | None = None
+    completion: asyncio.Task | None = None
+
+    def request_stop(self, reason: EndReason) -> None:
+        # 首个结束原因保留，随后断连或重复请求不能覆盖用户的停止意图。
+        if self.end_reason is None:
+            self.end_reason = reason
+        self.stop_event.set()
+
+
+async def _receive_or_stop(websocket: WebSocket, stop_event: asyncio.Event) -> Any:
+    """HTTP 停止也能唤醒正在等待客户端消息的连接，避免遗留空闲流。"""
+    receiver = asyncio.create_task(websocket.receive_json())
+    stopper = asyncio.create_task(stop_event.wait())
+    try:
+        await asyncio.wait((receiver, stopper), return_when=asyncio.FIRST_COMPLETED)
+        if stop_event.is_set():
+            return _STOP_RECEIVING
+        return receiver.result()
+    finally:
+        for task in (receiver, stopper):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(receiver, stopper, return_exceptions=True)
 
 
 def _as_utc(dt: datetime | None) -> datetime | None:
@@ -118,15 +155,23 @@ def build_v2_session_router(
     current_identity: Callable[..., VerifiedIdentity],
     session_manager: SessionManager,
     session_service: SessionService,
+    finalizers: SessionFinalizers,
 ) -> APIRouter:
     """装配 2.0 会话 HTTP 与 WebSocket 路由，会话元数据持久化到关系数据库。"""
     router = APIRouter()
-    active_runtimes: dict[UUID, tuple[UUID, SessionRuntime]] = {}
+    active_runtimes: dict[UUID, LiveSession] = {}
 
     def _require_owned_session(user_id: UUID, session_id: UUID) -> AssistSessionRecord:
         """在接触运行时前验证归属；不存在和属于他人的会话统一视为未找到。"""
         with database.transaction() as repository:
             record = repository.get_assist_session(user_id, session_id)
+        if record is None:
+            raise IdentityError("NOT_FOUND", "未找到会话")
+        return record
+
+    def _mark_stopping(user_id: UUID, session_id: UUID) -> AssistSessionRecord:
+        with database.transaction() as repository:
+            record = repository.mark_assist_session_stopping(user_id, session_id)
         if record is None:
             raise IdentityError("NOT_FOUND", "未找到会话")
         return record
@@ -154,6 +199,44 @@ def build_v2_session_router(
         if record is None:
             raise IdentityError("NOT_FOUND", "未找到会话")
         return record
+
+    def _ensure_completion(binding: LiveSession) -> asyncio.Task:
+        if binding.completion is not None:
+            if not binding.completion.done():
+                return binding.completion
+            if not binding.completion.cancelled() and binding.completion.exception() is None:
+                return binding.completion
+
+        async def complete() -> AssistSessionRecord:
+            await binding.runtime.wait_stopped()
+            record = await asyncio.to_thread(
+                _finish_persisted, binding.user_id, binding.session_id,
+                binding.end_reason or "connection_lost", binding.runtime,
+            )
+            # 必须在最终摘要落库后才移除连接绑定，失败时允许后续停止请求重试保存。
+            if active_runtimes.get(binding.session_id) is binding:
+                active_runtimes.pop(binding.session_id)
+            return record
+
+        binding.completion = asyncio.create_task(complete(), name=f"session-finalize-{binding.connection_id}")
+        finalizers.track(binding.completion)
+        return binding.completion
+
+    async def _stop_live(binding: LiveSession, reason: EndReason) -> AssistSessionRecord:
+        binding.request_stop(reason)
+        try:
+            stopped = await binding.runtime.stop()
+        except asyncio.CancelledError:
+            # 请求方消失不代表模型停止，收尾仍由应用生命周期管理。
+            _ensure_completion(binding)
+            raise
+        if stopped:
+            return await asyncio.shield(_ensure_completion(binding))
+        try:
+            return await asyncio.to_thread(_mark_stopping, binding.user_id, binding.session_id)
+        finally:
+            # 即使写 stopping 失败，也要保留实际执行完成后的收尾机会。
+            _ensure_completion(binding)
 
     def _create_session(body: CreateSession, identity: VerifiedIdentity, key: UUID) -> SessionView:
         fingerprint = hashlib.sha256(json.dumps(
@@ -224,10 +307,10 @@ def build_v2_session_router(
         # 归属校验和数据读取失败都必须发生在 stop 之前；仅在写回时校验已经太迟。
         await asyncio.to_thread(_require_owned_session, user.user_id, session_id)
         active = active_runtimes.get(session_id)
-        runtime = active[1] if active is not None else None
-        if runtime is not None:
-            await runtime.stop()
-        record = await asyncio.to_thread(_finish_persisted, user.user_id, session_id, body.reason, runtime)
+        if active is not None:
+            record = await _stop_live(active, body.reason)
+        else:
+            record = await asyncio.to_thread(_finish_persisted, user.user_id, session_id, body.reason, None)
         return _to_session_view(record)
 
     @router.websocket("/api/v2/sessions/{session_id}/stream")
@@ -250,21 +333,25 @@ def build_v2_session_router(
             await websocket.close(code=1008)
             return
 
-        if record.state in ("ended", "interrupted") or session_id in active_runtimes:
+        if record.state in ("stopping", "ended", "interrupted") or session_id in active_runtimes:
             await websocket.close(code=1008)
             return
 
         await websocket.accept()
         connection_id = uuid4()
         with database.transaction() as repository:
-            repository.mark_assist_session_active(user.user_id, session_id)
+            active_record = repository.mark_assist_session_active(user.user_id, session_id)
+        if active_record is None or active_record.state != "active":
+            await websocket.close(code=1008)
+            return
 
         send_lock = asyncio.Lock()
         connected = True
+        stop_event = asyncio.Event()
 
         async def send_dict(payload: dict[str, Any]) -> None:
             async with send_lock:
-                if connected:
+                if connected and (not stop_event.is_set() or payload.get("type") == "session.stopped"):
                     await websocket.send_json(payload)
 
         def format_result(output: FrameOutput) -> dict[str, Any]:
@@ -339,7 +426,8 @@ def build_v2_session_router(
             format_result=format_result,
             format_error=format_error,
         )
-        active_runtimes[session_id] = (connection_id, runtime)
+        binding = LiveSession(user.user_id, session_id, connection_id, runtime, stop_event)
+        active_runtimes[session_id] = binding
 
         ready = ReadyMessage(
             type="session.ready",
@@ -355,12 +443,13 @@ def build_v2_session_router(
                 blind_road=False,
             ),
         )
-        await send_dict(ready.model_dump(mode="json"))
-
         end_reason: EndReason = "connection_lost"
         try:
+            await send_dict(ready.model_dump(mode="json"))
             while True:
-                raw_msg = await websocket.receive_json()
+                raw_msg = await _receive_or_stop(websocket, stop_event)
+                if raw_msg is _STOP_RECEIVING:
+                    break
                 try:
                     parsed = ClientMessage.model_validate(raw_msg).root
                 except ValidationError:
@@ -482,14 +571,15 @@ def build_v2_session_router(
                     runtime.wake()
                 elif isinstance(parsed, StopMessage):
                     end_reason = parsed.reason
-                    stopped = await runtime.stop()
+                    # 快速停止须先完成持久化再回 ended；慢推理则先保存 stopping。
+                    stopped_record = await _stop_live(binding, end_reason)
                     stop_msg = StoppedMessage(
                         type="session.stopped",
                         protocol_version="2.0",
                         session_id=session_id,
                         connection_id=connection_id,
                         seq=parsed.seq,
-                        state="ended" if stopped else "stopping",
+                        state="stopping" if stopped_record.state == "stopping" else "ended",
                     )
                     await send_dict(stop_msg.model_dump(mode="json"))
                     break
@@ -497,8 +587,13 @@ def build_v2_session_router(
             pass
         finally:
             connected = False
-            await runtime.stop()
-            active_runtimes.pop(session_id, None)
-            await asyncio.to_thread(_finish_persisted, user.user_id, session_id, end_reason, runtime)
+            try:
+                await _stop_live(binding, end_reason)
+            finally:
+                if websocket.client_state != WebSocketState.DISCONNECTED:
+                    try:
+                        await websocket.close(code=1000)
+                    except (RuntimeError, WebSocketDisconnect):
+                        pass
 
     return router
