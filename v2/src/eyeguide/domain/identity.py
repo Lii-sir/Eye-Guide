@@ -9,6 +9,8 @@ from uuid import UUID
 class VerifiedIdentity:
     issuer: str
     subject: str
+    # 仅由验证器从已验签令牌填入，供存续连接及时检查到期；旧测试身份可省略。
+    expires_at: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -40,7 +40,7 @@ class JwtAccessTokenVerifier:
             for name in ("sub", "client_id", "jti"):
                 if not isinstance(claims[name], str) or not 1 <= len(claims[name]) <= 255:
                     raise IdentityError("AUTH_REQUIRED", "访问令牌身份无效")
-            return VerifiedIdentity(self._issuer, claims["sub"])
+            return VerifiedIdentity(self._issuer, claims["sub"], float(claims["exp"]))
         except ExpiredSignatureError as exc:
             raise IdentityError("AUTH_EXPIRED", "访问令牌已过期") from exc
         except PyJWKClientConnectionError as exc:

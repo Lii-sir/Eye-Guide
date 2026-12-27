@@ -53,3 +53,16 @@ class IdentityService:
             if device.state == "revoked":
                 raise IdentityError("DEVICE_REVOKED", "设备已撤销")
             return device
+
+    def check_connected_device(self, identity: VerifiedIdentity, device_id: UUID) -> Device:
+        """对已建立连接重新确认身份和设备；不重建已删除或失效的用户。"""
+        with self._store.transaction() as repository:
+            user = repository.find_user(identity)
+            if user is None or user.state != "active":
+                raise IdentityError("FORBIDDEN", "账户已停用或不可用")
+            device = repository.find_owned_device(user.user_id, device_id)
+            if device is None:
+                raise IdentityError("FORBIDDEN", "设备归属已失效")
+            if device.state != "active":
+                raise IdentityError("DEVICE_REVOKED", "设备已撤销")
+            return device

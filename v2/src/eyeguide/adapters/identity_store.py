@@ -40,6 +40,19 @@ class SqlIdentityRepository:
         ).with_for_update())
         return User(record.id, record.state)
 
+    def find_user(self, identity: VerifiedIdentity) -> User | None:
+        """存续连接只读检查，不因心跳而创建用户或获取写锁。"""
+        record = self._session.scalar(select(UserRecord).where(
+            UserRecord.issuer == identity.issuer, UserRecord.subject == identity.subject,
+        ))
+        return None if record is None else User(record.id, record.state)
+
+    def find_owned_device(self, user_id: UUID, device_id: UUID) -> Device | None:
+        record = self._session.scalar(select(DeviceRecord).where(
+            DeviceRecord.id == device_id, DeviceRecord.user_id == user_id,
+        ))
+        return None if record is None else self._device(record)
+
     @staticmethod
     def _device(record: DeviceRecord) -> Device:
         return Device(record.id, record.user_id, record.state, record.revoked_at)

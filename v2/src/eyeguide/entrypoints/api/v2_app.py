@@ -17,6 +17,7 @@ from eyeguide.application.identity_service import IdentityService
 from eyeguide.application.session_service import SessionService
 from eyeguide.contracts.models import (
     ApiError,
+    SessionLimits,
     DeviceView,
     ErrorResponse,
     RegisterDevice,
@@ -29,6 +30,8 @@ from eyeguide.domain.identity import IdentityError, VerifiedIdentity
 from eyeguide.entrypoints.api.service_config import ServiceConfig
 from eyeguide.entrypoints.api.v2_sessions import build_v2_session_router
 from eyeguide.ports.identity import TokenVerifier
+from eyeguide.ports.clock import Clock
+from eyeguide.runtime.connection_lease import ConnectionPolicy
 from eyeguide.runtime.session_manager import SessionManager
 from eyeguide.runtime.session_finalizers import SessionFinalizers
 
@@ -37,6 +40,10 @@ def create_app(
     database: IdentityDatabase | None = None,
     verifier: TokenVerifier | None = None,
     session_manager: SessionManager | None = None,
+    *,
+    clock: Clock | None = None,
+    session_limits: SessionLimits | None = None,
+    connection_policy: ConnectionPolicy | None = None,
 ) -> FastAPI:
     """通过 --factory 启动；测试必须显式注入数据库与验证器，不能靠环境绕过鉴权。"""
     owns_database = database is None
@@ -45,7 +52,7 @@ def create_app(
         database = database or IdentityDatabase(config.database_url)
         verifier = verifier or JwtAccessTokenVerifier(config.issuer, config.audience, config.jwks_url)
     service = IdentityService(database)
-    clock = SystemClock()
+    clock = clock or SystemClock()
     manager = session_manager or SessionManager(FakeVisionPipeline, clock)
     session_service = SessionService(clock)
     finalizers = SessionFinalizers()
@@ -160,7 +167,10 @@ def create_app(
         )
 
     app.include_router(
-        build_v2_session_router(service, database, verifier, current_identity, manager, session_service, finalizers)
+        build_v2_session_router(
+            service, database, verifier, current_identity, manager, session_service, finalizers,
+            clock=clock, limits=session_limits, policy=connection_policy,
+        )
     )
 
     return app

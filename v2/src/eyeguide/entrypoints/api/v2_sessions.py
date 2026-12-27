@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, Header, Query, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 from starlette.websockets import WebSocketState
+from sqlalchemy.exc import SQLAlchemyError
 
 from eyeguide.adapters.identity_models import AssistSessionRecord
 from eyeguide.adapters.identity_store import IdentityDatabase
@@ -48,6 +49,8 @@ from eyeguide.contracts.models import (
 from eyeguide.domain.identity import IdentityError, VerifiedIdentity
 from eyeguide.domain.session import FrameJob, FrameOutput
 from eyeguide.ports.identity import TokenVerifier
+from eyeguide.ports.clock import Clock
+from eyeguide.runtime.connection_lease import ConnectionLease, ConnectionPolicy
 from eyeguide.runtime.session_manager import SessionManager
 from eyeguide.runtime.session_runtime import SessionRuntime
 from eyeguide.runtime.session_finalizers import SessionFinalizers
@@ -75,6 +78,7 @@ class LiveSession:
     stop_event: asyncio.Event
     end_reason: EndReason | None = None
     completion: asyncio.Task | None = None
+    failure: IdentityError | None = None
 
     def request_stop(self, reason: EndReason) -> None:
         # 首个结束原因保留，随后断连或重复请求不能覆盖用户的停止意图。
@@ -156,9 +160,15 @@ def build_v2_session_router(
     session_manager: SessionManager,
     session_service: SessionService,
     finalizers: SessionFinalizers,
+    *,
+    clock: Clock,
+    limits: SessionLimits | None = None,
+    policy: ConnectionPolicy | None = None,
 ) -> APIRouter:
     """装配 2.0 会话 HTTP 与 WebSocket 路由，会话元数据持久化到关系数据库。"""
     router = APIRouter()
+    limits = limits or DEFAULT_LIMITS
+    policy = policy or ConnectionPolicy()
     active_runtimes: dict[UUID, LiveSession] = {}
 
     def _require_owned_session(user_id: UUID, session_id: UUID) -> AssistSessionRecord:
@@ -321,13 +331,9 @@ def build_v2_session_router(
             await websocket.close(code=1008)
             return
         try:
-            identity = verifier.verify(token)
+            identity = await asyncio.to_thread(verifier.verify, token)
             user = await asyncio.to_thread(identity_service.current_user, identity)
-            with database.transaction() as repository:
-                record = repository.get_assist_session(user.user_id, session_id)
-            if record is None:
-                await websocket.close(code=1008)
-                return
+            record = await asyncio.to_thread(_require_owned_session, user.user_id, session_id)
             await asyncio.to_thread(identity_service.require_active_device, identity, record.device_id)
         except IdentityError:
             await websocket.close(code=1008)
@@ -350,9 +356,18 @@ def build_v2_session_router(
         stop_event = asyncio.Event()
 
         async def send_dict(payload: dict[str, Any]) -> None:
+            if not connected or (stop_event.is_set() and payload.get("type") != "session.stopped"):
+                return
+            if payload.get("type") == "frame.result":
+                # 推理期间可能发生撤销；只在入帧时检查不足以保护迟到结果。
+                try:
+                    await lease.check()
+                except IdentityError as error:
+                    reject(error)
+                    return
             async with send_lock:
                 if connected and (not stop_event.is_set() or payload.get("type") == "session.stopped"):
-                    await websocket.send_json(payload)
+                    await asyncio.wait_for(websocket.send_json(payload), policy.send_timeout_seconds)
 
         def format_result(output: FrameOutput) -> dict[str, Any]:
             result = output.result
@@ -429,13 +444,34 @@ def build_v2_session_router(
         binding = LiveSession(user.user_id, session_id, connection_id, runtime, stop_event)
         active_runtimes[session_id] = binding
 
+        def validate_connection() -> None:
+            verified = verifier.verify(token)
+            if (verified.issuer, verified.subject) != (identity.issuer, identity.subject):
+                raise IdentityError("AUTH_REQUIRED", "连接身份已改变")
+            device = identity_service.check_connected_device(verified, record.device_id)
+            if device.user_id != user.user_id:
+                raise IdentityError("FORBIDDEN", "连接归属已失效")
+
+        lease = ConnectionLease(clock, limits.idle_timeout_ms, identity.expires_at, validate_connection, policy)
+
+        def reject(error: IdentityError) -> None:
+            if stop_event.is_set():
+                return
+            binding.failure = error
+            reason: EndReason = (
+                "device_revoked" if error.code == "DEVICE_REVOKED" else
+                "auth_expired" if error.code in ("AUTH_REQUIRED", "AUTH_EXPIRED", "FORBIDDEN") else
+                "connection_lost"
+            )
+            binding.request_stop(reason)
+
         ready = ReadyMessage(
             type="session.ready",
             protocol_version="2.0",
             session_id=session_id,
             connection_id=connection_id,
             seq=0,
-            limits=DEFAULT_LIMITS,
+            limits=limits,
             capabilities=Capabilities(
                 backend="fake",
                 obstacles=False,
@@ -444,8 +480,10 @@ def build_v2_session_router(
             ),
         )
         end_reason: EndReason = "connection_lost"
+        watcher: asyncio.Task | None = None
         try:
             await send_dict(ready.model_dump(mode="json"))
+            watcher = asyncio.create_task(lease.watch(stop_event, reject), name=f"connection-lease-{connection_id}")
             while True:
                 raw_msg = await _receive_or_stop(websocket, stop_event)
                 if raw_msg is _STOP_RECEIVING:
@@ -486,7 +524,14 @@ def build_v2_session_router(
                     await send_dict(err.model_dump(mode="json"))
                     continue
 
+                try:
+                    await lease.check()
+                except IdentityError as error:
+                    reject(error)
+                    break
+
                 if isinstance(parsed, PingMessage):
+                    lease.touch()
                     pong = PongMessage(
                         type="pong",
                         protocol_version="2.0",
@@ -499,9 +544,9 @@ def build_v2_session_router(
                     await send_dict(pong.model_dump(mode="json"))
                 elif isinstance(parsed, FrameMessage):
                     if (
-                        parsed.width > DEFAULT_LIMITS.max_width
-                        or parsed.height > DEFAULT_LIMITS.max_height
-                        or parsed.width * parsed.height > DEFAULT_LIMITS.max_pixels
+                        parsed.width > limits.max_width
+                        or parsed.height > limits.max_height
+                        or parsed.width * parsed.height > limits.max_pixels
                     ):
                         err = ErrorMessage(
                             type="error",
@@ -519,7 +564,7 @@ def build_v2_session_router(
                         await send_dict(err.model_dump(mode="json"))
                         continue
                     try:
-                        image_bytes = _decode_jpeg_b64(parsed.image_jpeg_b64, DEFAULT_LIMITS.max_frame_bytes)
+                        image_bytes = _decode_jpeg_b64(parsed.image_jpeg_b64, limits.max_frame_bytes)
                     except ValueError as exc:
                         code = "FRAME_TOO_LARGE" if str(exc) == "FRAME_TOO_LARGE" else "BAD_FRAME"
                         err = ErrorMessage(
@@ -538,6 +583,7 @@ def build_v2_session_router(
                         await send_dict(err.model_dump(mode="json"))
                         continue
 
+                    lease.touch()
                     accepted = await session_service.submit_frame(
                         runtime,
                         str(parsed.frame_id),
@@ -587,13 +633,39 @@ def build_v2_session_router(
             pass
         finally:
             connected = False
+            if watcher is not None:
+                watcher.cancel()
+                await asyncio.gather(watcher, return_exceptions=True)
             try:
-                await _stop_live(binding, end_reason)
+                if binding.failure is not None and websocket.client_state != WebSocketState.DISCONNECTED:
+                    async def send_failure() -> None:
+                        async with send_lock:
+                            error = binding.failure
+                            await websocket.send_json(ErrorMessage(
+                                type="error", protocol_version="2.0", session_id=session_id,
+                                connection_id=connection_id, seq=0,
+                                error=ApiError(code=error.code, message=error.message,
+                                               retryable=error.retryable, request_id=uuid4()),
+                            ).model_dump(mode="json"))
+
+                    try:
+                        await asyncio.wait_for(send_failure(), policy.send_timeout_seconds)
+                    except (asyncio.TimeoutError, RuntimeError, WebSocketDisconnect):
+                        pass
+                try:
+                    await _stop_live(binding, end_reason)
+                except (SQLAlchemyError, IdentityError):
+                    # 存储不可用时仍关闭业务流；失败收尾由任务登记记录，不能伪报已保存。
+                    pass
             finally:
                 if websocket.client_state != WebSocketState.DISCONNECTED:
                     try:
-                        await websocket.close(code=1000)
-                    except (RuntimeError, WebSocketDisconnect):
+                        close_code = 1000
+                        if binding.failure is not None:
+                            close_code = (1001 if binding.failure.code == "SESSION_CLOSED" else
+                                          1011 if binding.failure.retryable else 1008)
+                        await asyncio.wait_for(websocket.close(code=close_code), policy.send_timeout_seconds)
+                    except (asyncio.TimeoutError, RuntimeError, WebSocketDisconnect):
                         pass
 
     return router
