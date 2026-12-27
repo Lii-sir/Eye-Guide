@@ -1,7 +1,6 @@
 """单活连接、序号及上传配额的业务回归，不使用真实模型。"""
 
 import asyncio
-import base64
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tempfile
@@ -16,6 +15,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from eyeguide.adapters.fake import FakeVisionPipeline, SystemClock
 from eyeguide.adapters.identity_store import IdentityDatabase
+from eyeguide.contracts.examples import JPEG_B64
 from eyeguide.domain.identity import IdentityError
 from eyeguide.entrypoints.api.v2_app import create_app
 from eyeguide.entrypoints.api.v2_sessions import DEFAULT_LIMITS, _decode_jpeg_b64
@@ -54,7 +54,7 @@ class ConnectionAdmissionTests(unittest.TestCase):
 
     def frame(self, ready, seq):
         return self.message(ready, seq, "sensor.frame", frame_id=str(uuid4()), captured_elapsed_ms=1000,
-                            width=2, height=2, image_jpeg_b64=base64.b64encode(b"frame").decode("ascii"))
+                            width=2, height=2, image_jpeg_b64=JPEG_B64)
 
     def stop(self, ws, ready, seq):
         ws.send_json(self.message(ready, seq, "session.stop", reason="user_stop"))
@@ -283,17 +283,18 @@ class ConnectionAdmissionTests(unittest.TestCase):
 class AdmissionPolicyTests(unittest.TestCase):
     def test_claim_is_atomic_and_stale_release_cannot_release_new_claim(self):
         slots, session_id = ConnectionSlots(), uuid4()
+        owner_id = uuid4()
         with ThreadPoolExecutor(max_workers=4) as executor:
-            claims = list(executor.map(lambda number: slots.claim(session_id), range(4)))
+            claims = list(executor.map(lambda number: slots.claim(session_id, owner_id), range(4)))
         owners = [claim for claim in claims if claim is not None]
         self.assertEqual(len(owners), 1)
         old = owners[0]
         slots.release(session_id, old)
-        new = slots.claim(session_id)
+        new = slots.claim(session_id, owner_id)
         slots.release(session_id, old)
-        self.assertIsNone(slots.claim(session_id))
+        self.assertIsNone(slots.claim(session_id, owner_id))
         slots.release(session_id, new)
-        self.assertIsNotNone(slots.claim(session_id))
+        self.assertIsNotNone(slots.claim(session_id, owner_id))
 
     def test_positive_sequences_allow_gaps_but_not_duplicates_or_reversal(self):
         admission = MessageAdmission(ManualClock(), 5)

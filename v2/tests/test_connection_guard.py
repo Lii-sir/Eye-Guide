@@ -1,7 +1,6 @@
 """连接建立后的撤销、身份失效与心跳租约，不依赖真实身份服务或模型。"""
 
 import asyncio
-import base64
 from pathlib import Path
 import tempfile
 import threading
@@ -16,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.websockets import WebSocketDisconnect
 
 from eyeguide.adapters.fake import SystemClock
+from eyeguide.contracts.examples import JPEG_B64
 from eyeguide.adapters.identity_models import AssistSessionRecord, UserRecord
 from eyeguide.adapters.identity_store import IdentityDatabase
 from eyeguide.domain.identity import IdentityError
@@ -70,7 +70,7 @@ class ConnectionGuardTests(unittest.TestCase):
             "type": "sensor.frame", "protocol_version": "2.0", "session_id": session_id,
             "connection_id": connection_id, "seq": seq, "frame_id": str(uuid4()),
             "captured_elapsed_ms": 1000.0, "width": 2, "height": 2,
-            "image_jpeg_b64": base64.b64encode(b"test-frame").decode("ascii"),
+            "image_jpeg_b64": JPEG_B64,
         }
 
     def session(self, client):

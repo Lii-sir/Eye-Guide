@@ -2,24 +2,77 @@
 
 import math
 import threading
+from dataclasses import dataclass
+from collections import Counter
 from uuid import UUID, uuid4
 
 from eyeguide.domain.identity import IdentityError
 from eyeguide.ports.clock import Clock
 
 
+@dataclass(frozen=True)
+class ResourceLimits:
+    max_connections: int = 2
+    max_user_connections: int = 2
+    max_image_validations: int = 2
+    max_user_image_validations: int = 1
+
+    def __post_init__(self) -> None:
+        for value in (self.max_connections, self.max_user_connections,
+                      self.max_image_validations, self.max_user_image_validations):
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ValueError("资源配额必须为正整数")
+
+
+class UserQuota:
+    """进程级与用户级双重配额；票据释放幂等，不把超限请求排队等待。"""
+
+    def __init__(self, total: int, per_user: int) -> None:
+        self._total = total
+        self._per_user = per_user
+        self._tickets: dict[UUID, UUID] = {}
+        self._users: Counter = Counter()
+        self._lock = threading.Lock()
+
+    def claim(self, user_id: UUID) -> UUID | None:
+        with self._lock:
+            if len(self._tickets) >= self._total or self._users[user_id] >= self._per_user:
+                return None
+            ticket = uuid4()
+            self._tickets[ticket] = user_id
+            self._users[user_id] += 1
+            return ticket
+
+    def release(self, ticket: UUID) -> None:
+        with self._lock:
+            user_id = self._tickets.pop(ticket, None)
+            if user_id is not None:
+                self._users[user_id] -= 1
+                if self._users[user_id] == 0:
+                    del self._users[user_id]
+
+    @property
+    def active_count(self) -> int:
+        with self._lock:
+            return len(self._tickets)
+
+
 class ConnectionSlots:
     """进程内先占位再进行异步握手，释放必须匹配原占用令牌。"""
 
-    def __init__(self) -> None:
+    def __init__(self, limits: ResourceLimits | None = None) -> None:
+        limits = limits or ResourceLimits()
+        self._quota = UserQuota(limits.max_connections, limits.max_user_connections)
         self._claims: dict[UUID, UUID] = {}
         self._lock = threading.Lock()
 
-    def claim(self, session_id: UUID) -> UUID | None:
+    def claim(self, session_id: UUID, user_id: UUID) -> UUID | None:
         with self._lock:
             if session_id in self._claims:
                 return None
-            claim_id = uuid4()
+            claim_id = self._quota.claim(user_id)
+            if claim_id is None:
+                raise IdentityError("BUSY", "连接资源配额已满", retryable=True)
             self._claims[session_id] = claim_id
             return claim_id
 
@@ -27,6 +80,15 @@ class ConnectionSlots:
         with self._lock:
             if self._claims.get(session_id) == claim_id:
                 self._claims.pop(session_id)
+                self._quota.release(claim_id)
+
+
+class ResourceBudget:
+    """同一应用的正式路径和兼容路径共用预算，不宣称跨进程全局配额。"""
+
+    def __init__(self, limits: ResourceLimits) -> None:
+        self.connections = ConnectionSlots(limits)
+        self.images = UserQuota(limits.max_image_validations, limits.max_user_image_validations)
 
 
 class MessageAdmission:

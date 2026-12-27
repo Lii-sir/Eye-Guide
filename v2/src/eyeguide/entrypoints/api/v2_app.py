@@ -32,6 +32,7 @@ from eyeguide.entrypoints.api.v2_sessions import build_v2_session_router
 from eyeguide.ports.identity import TokenVerifier
 from eyeguide.ports.clock import Clock
 from eyeguide.runtime.connection_lease import ConnectionPolicy
+from eyeguide.runtime.connection_admission import ResourceBudget, ResourceLimits
 from eyeguide.runtime.session_manager import SessionManager
 from eyeguide.runtime.session_finalizers import SessionFinalizers
 
@@ -44,6 +45,7 @@ def create_app(
     clock: Clock | None = None,
     session_limits: SessionLimits | None = None,
     connection_policy: ConnectionPolicy | None = None,
+    resource_limits: ResourceLimits | None = None,
 ) -> FastAPI:
     """通过 --factory 启动；测试必须显式注入数据库与验证器，不能靠环境绕过鉴权。"""
     owns_database = database is None
@@ -56,6 +58,7 @@ def create_app(
     manager = session_manager or SessionManager(FakeVisionPipeline, clock)
     session_service = SessionService(clock)
     finalizers = SessionFinalizers()
+    resources = ResourceBudget(resource_limits or ResourceLimits())
     bearer = HTTPBearer(auto_error=False, scheme_name="accessToken")
 
     @asynccontextmanager
@@ -75,6 +78,7 @@ def create_app(
     errors["4XX"] = {"model": ErrorResponse}
     app = FastAPI(title="EyeGuide authenticated API", version="2.0.0", lifespan=lifespan, responses=errors)
     app.state.session_finalizers = finalizers
+    app.state.resource_budget = resources
 
     def error_response(request: Request, status: int, code: str, message: str, retryable: bool = False) -> JSONResponse:
         body = ErrorResponse(error=ApiError(
@@ -170,6 +174,7 @@ def create_app(
         build_v2_session_router(
             service, database, verifier, current_identity, manager, session_service, finalizers,
             clock=clock, limits=session_limits, policy=connection_policy,
+            resources=resources,
         )
     )
 

@@ -20,6 +20,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from eyeguide.adapters.identity_models import AssistSessionRecord
 from eyeguide.adapters.identity_store import IdentityDatabase
+from eyeguide.adapters.frame_validation import validate_jpeg
 from eyeguide.application.identity_service import IdentityService
 from eyeguide.application.session_service import SessionService
 from eyeguide.contracts.models import (
@@ -52,7 +53,8 @@ from eyeguide.domain.session import FrameJob, FrameOutput
 from eyeguide.ports.identity import TokenVerifier
 from eyeguide.ports.clock import Clock
 from eyeguide.runtime.connection_lease import ConnectionLease, ConnectionPolicy
-from eyeguide.runtime.connection_admission import ConnectionSlots, MessageAdmission
+from eyeguide.runtime.connection_admission import MessageAdmission, ResourceBudget
+from eyeguide.entrypoints.api.incoming_message import IncomingMessageError, deny_connection_busy, read_client_message
 from eyeguide.runtime.session_manager import SessionManager
 from eyeguide.runtime.session_runtime import SessionRuntime
 from eyeguide.runtime.session_finalizers import SessionFinalizers
@@ -82,6 +84,7 @@ class LiveSession:
     end_reason: EndReason | None = None
     completion: asyncio.Task | None = None
     failure: IdentityError | None = None
+    close_code: int | None = None
 
     def request_stop(self, reason: EndReason) -> None:
         # 首个结束原因保留，随后断连或重复请求不能覆盖用户的停止意图。
@@ -90,9 +93,9 @@ class LiveSession:
         self.stop_event.set()
 
 
-async def _receive_or_stop(websocket: WebSocket, stop_event: asyncio.Event) -> Any:
+async def _receive_or_stop(websocket: WebSocket, stop_event: asyncio.Event, max_bytes: int) -> Any:
     """HTTP 停止也能唤醒正在等待客户端消息的连接，避免遗留空闲流。"""
-    receiver = asyncio.create_task(websocket.receive_json())
+    receiver = asyncio.create_task(read_client_message(websocket, max_bytes))
     stopper = asyncio.create_task(stop_event.wait())
     try:
         await asyncio.wait((receiver, stopper), return_when=asyncio.FIRST_COMPLETED)
@@ -165,6 +168,7 @@ def build_v2_session_router(
     finalizers: SessionFinalizers,
     *,
     clock: Clock,
+    resources: ResourceBudget,
     limits: SessionLimits | None = None,
     policy: ConnectionPolicy | None = None,
 ) -> APIRouter:
@@ -173,7 +177,7 @@ def build_v2_session_router(
     limits = limits or DEFAULT_LIMITS
     policy = policy or ConnectionPolicy()
     active_runtimes: dict[UUID, LiveSession] = {}
-    slots = ConnectionSlots()
+    slots = resources.connections
 
     def _require_owned_session(user_id: UUID, session_id: UUID) -> AssistSessionRecord:
         """在接触运行时前验证归属；不存在和属于他人的会话统一视为未找到。"""
@@ -348,7 +352,11 @@ def build_v2_session_router(
             await websocket.close(code=1008)
             return
 
-        claim_id = slots.claim(session_id)
+        try:
+            claim_id = slots.claim(session_id, user.user_id)
+        except IdentityError:
+            await deny_connection_busy(websocket)
+            return
         if claim_id is None:
             await websocket.close(code=1008, reason="CONNECTION_CONFLICT")
             return
@@ -486,10 +494,22 @@ def build_v2_session_router(
                                retryable=error.retryable, request_id=uuid4()),
             ).model_dump(mode="json"))
 
-        def reject(error: IdentityError) -> None:
+        async def check_image(data: bytes, width: int, height: int, ticket: UUID) -> IdentityError | None:
+            try:
+                await asyncio.to_thread(validate_jpeg, data, width, height,
+                                        limits.max_width, limits.max_height, limits.max_pixels)
+                return None
+            except IdentityError as error:
+                return error
+            finally:
+                # 绑定本任务的票据；超时或客户端离开不能提前释放仍在执行的检查。
+                resources.images.release(ticket)
+
+        def reject(error: IdentityError, close_code: int | None = None) -> None:
             if stop_event.is_set():
                 return
             binding.failure = error
+            binding.close_code = close_code
             reason: EndReason = (
                 "device_revoked" if error.code == "DEVICE_REVOKED" else
                 "auth_expired" if error.code in ("AUTH_REQUIRED", "AUTH_EXPIRED", "FORBIDDEN") else
@@ -517,7 +537,14 @@ def build_v2_session_router(
             await send_dict(ready.model_dump(mode="json"))
             watcher = asyncio.create_task(lease.watch(stop_event, reject), name=f"connection-lease-{connection_id}")
             while True:
-                raw_msg = await _receive_or_stop(websocket, stop_event)
+                try:
+                    raw_msg = await _receive_or_stop(websocket, stop_event, policy.max_message_bytes)
+                except IncomingMessageError as error:
+                    if error.close_code is not None:
+                        reject(error, error.close_code)
+                        break
+                    await refuse(0, error)
+                    continue
                 if raw_msg is _STOP_RECEIVING:
                     break
                 try:
@@ -604,9 +631,14 @@ def build_v2_session_router(
                         )
                         await send_dict(err.model_dump(mode="json"))
                         continue
+                    ticket = resources.images.claim(user.user_id)
+                    if ticket is None:
+                        await refuse(parsed.seq, IdentityError("BUSY", "图像校验资源配额已满", retryable=True))
+                        continue
                     try:
                         image_bytes = _decode_jpeg_b64(parsed.image_jpeg_b64, limits.max_frame_bytes)
                     except ValueError as exc:
+                        resources.images.release(ticket)
                         code = "FRAME_TOO_LARGE" if str(exc) == "FRAME_TOO_LARGE" else "BAD_FRAME"
                         err = ErrorMessage(
                             type="error",
@@ -624,6 +656,28 @@ def build_v2_session_router(
                         await send_dict(err.model_dump(mode="json"))
                         continue
 
+                    check = asyncio.create_task(check_image(image_bytes, parsed.width, parsed.height, ticket),
+                                                name=f"image-check-{parsed.frame_id}")
+                    finalizers.track(check)
+                    try:
+                        image_error = await asyncio.wait_for(asyncio.shield(check), policy.image_validation_timeout_seconds)
+                    except asyncio.TimeoutError:
+                        await refuse(parsed.seq, IdentityError("BUSY", "图像校验超时，请稍后重试", retryable=True))
+                        continue
+                    except Exception:
+                        await refuse(parsed.seq, IdentityError("INTERNAL_ERROR", "图像校验暂不可用", retryable=True))
+                        continue
+                    if image_error is not None:
+                        await refuse(parsed.seq, image_error)
+                        continue
+                    if stop_event.is_set():
+                        break
+                    # 检查期间可能发生撤销或租约到期，不能以检查开始时的权限继续入帧。
+                    try:
+                        await lease.check()
+                    except IdentityError as error:
+                        reject(error)
+                        break
                     lease.touch()
                     accepted = await session_service.submit_frame(
                         runtime,
@@ -705,6 +759,8 @@ def build_v2_session_router(
                         if binding.failure is not None:
                             close_code = (1001 if binding.failure.code == "SESSION_CLOSED" else
                                           1011 if binding.failure.retryable else 1008)
+                        if binding.close_code is not None:
+                            close_code = binding.close_code
                         await asyncio.wait_for(websocket.close(code=close_code), policy.send_timeout_seconds)
                     except (asyncio.TimeoutError, RuntimeError, WebSocketDisconnect):
                         pass

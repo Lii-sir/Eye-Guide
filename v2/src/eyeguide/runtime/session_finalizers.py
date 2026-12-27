@@ -1,4 +1,4 @@
-"""管理会话异步收尾；停止等待超时不能让持久化任务失去生命周期管理。"""
+"""管理会话收尾与在途图像校验；请求等待超时不能提前丢弃后台工作。"""
 
 import asyncio
 import logging
@@ -18,13 +18,14 @@ class SessionFinalizers:
 
     def _completed(self, task: asyncio.Task) -> None:
         self._tasks.discard(task)
+        category = "图像校验" if task.get_name().startswith("image-check-") else "会话收尾"
         if task.cancelled():
             self.failures += 1
-            logger.error("会话收尾任务被取消，不能视为已保存")
+            logger.error("%s任务被取消，不能视为已完成", category)
         elif task.exception() is not None:
             self.failures += 1
             # 不输出数据库连接串、SQL 或原始异常内容。
-            logger.error("会话收尾失败：%s", type(task.exception()).__name__)
+            logger.error("%s失败：%s", category, type(task.exception()).__name__)
 
     @property
     def pending_count(self) -> int:
@@ -36,4 +37,4 @@ class SessionFinalizers:
             return
         _, pending = await asyncio.wait(tuple(self._tasks), timeout=timeout)
         if pending:
-            raise RuntimeError("会话收尾仍未完成，停机超时")
+            raise RuntimeError("后台校验或会话收尾仍未完成，停机超时")

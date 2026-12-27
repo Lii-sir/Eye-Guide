@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 from pathlib import Path
 import tempfile
 import unittest
@@ -14,6 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from eyeguide.adapters.fake import FakeVisionPipeline, SystemClock
 from eyeguide.adapters.identity_store import IdentityDatabase
+from eyeguide.contracts.examples import JPEG_B64
 from eyeguide.contracts.models import ServerMessage, SessionView
 from eyeguide.entrypoints.api.v2_app import create_app
 from eyeguide.runtime.session_manager import SessionManager
@@ -93,9 +93,9 @@ class V2SessionApiTests(unittest.TestCase):
                 "seq": 2,
                 "frame_id": frame_id,
                 "captured_elapsed_ms": 12345.5,
-                "width": 640,
-                "height": 480,
-                "image_jpeg_b64": base64.b64encode(b"fake-jpeg-bytes").decode("ascii"),
+                "width": 2,
+                "height": 2,
+                "image_jpeg_b64": JPEG_B64,
             })
             accepted = ServerMessage.model_validate(ws.receive_json()).root
             self.assertEqual(accepted.type, "frame.accepted")
@@ -211,7 +211,7 @@ class V2SessionApiTests(unittest.TestCase):
                     "type": "sensor.frame", "protocol_version": "2.0", "session_id": session_id,
                     "connection_id": ready["connection_id"], "seq": 1, "frame_id": frame_id,
                     "captured_elapsed_ms": 1000.0, "width": 2, "height": 2,
-                    "image_jpeg_b64": base64.b64encode(b"test-frame").decode("ascii"),
+                    "image_jpeg_b64": JPEG_B64,
                 })
                 self.assertEqual(ws.receive_json()["type"], "frame.accepted")
                 result = ServerMessage.model_validate(ws.receive_json()).root

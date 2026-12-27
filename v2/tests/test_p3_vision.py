@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-import base64
+from eyeguide.contracts.examples import JPEG_B64
+
 from pathlib import Path
 import tempfile
 import unittest
@@ -195,9 +196,9 @@ class P3VisionTests(unittest.TestCase):
                                 "seq": 1,
                                 "frame_id": frame_id,
                                 "captured_elapsed_ms": 5000.0,
-                                "width": 640,
-                                "height": 480,
-                                "image_jpeg_b64": base64.b64encode(b"jpeg").decode("ascii"),
+                                "width": 2,
+                                "height": 2,
+                                "image_jpeg_b64": JPEG_B64,
                             })
                             acc = ServerMessage.model_validate(ws.receive_json()).root
                             self.assertEqual(acc.type, "frame.accepted")

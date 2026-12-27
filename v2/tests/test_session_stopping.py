@@ -1,7 +1,6 @@
 """阻塞推理时的停止行为：不能提前释放、写终态或丢失最后计数。"""
 
 import asyncio
-import base64
 from pathlib import Path
 import tempfile
 import threading
@@ -14,6 +13,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from eyeguide.adapters.fake import SystemClock
 from eyeguide.adapters.identity_store import IdentityDatabase
+from eyeguide.contracts.examples import JPEG_B64
 from eyeguide.domain.session import VisionResult
 from eyeguide.entrypoints.api.v2_app import create_app
 from eyeguide.runtime.session_manager import SessionManager
@@ -64,7 +64,7 @@ class SessionStoppingTests(unittest.TestCase):
             "type": "sensor.frame", "protocol_version": "2.0", "session_id": session_id,
             "connection_id": connection_id, "seq": seq, "frame_id": str(uuid4()),
             "captured_elapsed_ms": 1000.0, "width": 2, "height": 2,
-            "image_jpeg_b64": base64.b64encode(b"blocking-frame").decode("ascii"),
+            "image_jpeg_b64": JPEG_B64,
         })
         self.assertEqual(ws.receive_json()["type"], "frame.accepted")
         self.assertTrue(self.pipeline.started.wait(2))

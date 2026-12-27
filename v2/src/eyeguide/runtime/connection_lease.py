@@ -14,11 +14,16 @@ class ConnectionPolicy:
     check_interval_seconds: float = 1.0
     validation_timeout_seconds: float = 5.0
     send_timeout_seconds: float = 2.0
+    image_validation_timeout_seconds: float = 2.0
+    max_message_bytes: int = 4_194_304
 
     def __post_init__(self) -> None:
-        for value in (self.check_interval_seconds, self.validation_timeout_seconds, self.send_timeout_seconds):
+        for value in (self.check_interval_seconds, self.validation_timeout_seconds,
+                      self.send_timeout_seconds, self.image_validation_timeout_seconds):
             if not math.isfinite(value) or value <= 0:
                 raise ValueError("连接检查周期与超时必须为有限正数")
+        if isinstance(self.max_message_bytes, bool) or not isinstance(self.max_message_bytes, int) or self.max_message_bytes <= 0:
+            raise ValueError("消息体字节上限必须为正整数")
 
 
 class ConnectionLease:
