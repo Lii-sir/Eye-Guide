@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 仅 debug 变体信任用户手动安装的联调 CA；release 不合并此配置。 -->
+    <application android:networkSecurityConfig="@xml/debug_network_security_config" />
+</manifest>

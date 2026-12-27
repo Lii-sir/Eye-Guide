@@ -1,36 +1,30 @@
 package com.eyeguide.android.ui
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.eyeguide.android.session.AssistLifecycle
 import com.eyeguide.android.session.AssistUiState
+import com.eyeguide.android.session.CloudConnectionState
 
 @Composable
 fun EyeGuideScreen(
     state: AssistUiState,
     serverUrl: String,
     accessToken: String,
+    configApplied: Boolean,
+    configError: String?,
     onServerUrlChange: (String) -> Unit,
     onAccessTokenChange: (String) -> Unit,
     onSaveConfig: () -> Unit,
@@ -39,121 +33,91 @@ fun EyeGuideScreen(
     onToggleMute: () -> Unit,
 ) {
     val isActive = state.lifecycle == AssistLifecycle.STARTING || state.lifecycle == AssistLifecycle.RUNNING
-
-    Scaffold { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Text(
-                text = "EyeGuide 辅助导航（V2 P2 联调）",
-                style = MaterialTheme.typography.headlineSmall,
-            )
-
-            // 重要状态使用 liveRegion，确保 TalkBack 屏幕阅读器主动播报变化，不只依赖颜色。
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .semantics {
-                        liveRegion = LiveRegionMode.Polite
-                        contentDescription = "当前状态：${state.lastStatusText}，连接：${state.cloudConnection}"
-                    },
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = state.lastStatusText,
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        text = "生命周期：${state.lifecycle} | 云端：${state.cloudConnection}",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(
-                        text = "最近风险等级：${state.lastHazardLevel}",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(
-                        text = "已上传帧：${state.framesSent} | 已收结果：${state.framesReceivedResults} | 过期丢弃：${state.framesExpiredDropped}",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    if (state.lastErrorMessage != null) {
-                        Text(
-                            text = "错误详情：${state.lastErrorMessage}",
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+    // 操作固定在底部，内容可滚动；键盘及大字体不能把停止按钮挤出屏幕。
+    Scaffold(
+        modifier = Modifier.imePadding(),
+        bottomBar = {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(20.dp)) {
+                if (!isActive) {
+                    Button(onClick = onStartClick,
+                        enabled = configApplied && state.lifecycle != AssistLifecycle.SIGNED_OUT,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 68.dp)) {
+                        Text("开始辅助", style = MaterialTheme.typography.titleLarge)
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedButton(onClick = onToggleMute,
+                            modifier = Modifier.weight(1f).heightIn(min = 68.dp).semantics {
+                                stateDescription = if (state.isMuted) "已静音" else "声音已开启"
+                            }) {
+                            Text(if (state.isMuted) "取消静音" else "静音")
+                        }
+                        Button(onClick = onStopClick,
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier.weight(1f).heightIn(min = 68.dp)) {
+                            Text("停止辅助", style = MaterialTheme.typography.titleMedium)
+                        }
                     }
                 }
             }
-
-            if (!isActive) {
-                OutlinedTextField(
-                    value = serverUrl,
-                    onValueChange = onServerUrlChange,
-                    label = { Text("后端地址（如 https://api.example.com）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = accessToken,
-                    onValueChange = onAccessTokenChange,
-                    label = { Text("Bearer Access Token（开发联调）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedButton(
-                    onClick = onSaveConfig,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("应用配置并就绪")
+        },
+    ) { innerPadding ->
+        Column(Modifier.fillMaxSize().padding(innerPadding).verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text("EyeGuide 辅助（V2 联调）", style = MaterialTheme.typography.headlineSmall)
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // 仅稳定状态/错误主动播报，逐帧计数不进入 liveRegion。
+                    Text(state.lastStatusText, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        style = MaterialTheme.typography.titleMedium)
+                    Text("连接：${connectionLabel(state.cloudConnection)}")
+                    if (state.capabilities?.backend == "fake") {
+                        Text("Fake 联调：画面处理和语音为模拟结果", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Text("最近提醒：${hazardLabel(state.lastHazardLevel)}")
+                    Text("已上传：${state.framesSent} 帧 | 已收结果：${state.framesReceivedResults} | 过期丢弃：${state.framesExpiredDropped}",
+                        style = MaterialTheme.typography.bodySmall)
+                    state.lastErrorMessage?.let { error ->
+                        Text(error, color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    }
                 }
             }
-
-            Spacer(modifier = Modifier.weight(1f))
-
-            // 大尺寸主操作按钮，便于视障用户定位
             if (!isActive) {
-                Button(
-                    onClick = onStartClick,
-                    enabled = state.lifecycle != AssistLifecycle.SIGNED_OUT,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(68.dp),
-                ) {
-                    Text("开始辅助", style = MaterialTheme.typography.titleLarge)
+                OutlinedTextField(value = serverUrl, onValueChange = onServerUrlChange,
+                    label = { Text("HTTPS 后端地址") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = accessToken, onValueChange = onAccessTokenChange,
+                    label = { Text("访问令牌（开发联调）") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth())
+                configError?.let { error ->
+                    Text(error, color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = onToggleMute,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(68.dp),
-                    ) {
-                        Text(if (state.isMuted) "取消静音" else "静音")
-                    }
-                    Button(
-                        onClick = onStopClick,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(68.dp),
-                    ) {
-                        Text("停止辅助", style = MaterialTheme.typography.titleMedium)
-                    }
+                OutlinedButton(onClick = onSaveConfig,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text(if (configApplied) "配置已应用" else "应用配置并就绪")
                 }
             }
         }
     }
+}
+
+private fun connectionLabel(state: CloudConnectionState) = when (state) {
+    CloudConnectionState.OFFLINE -> "已断开"
+    CloudConnectionState.CONNECTING -> "正在连接"
+    CloudConnectionState.ONLINE -> "在线"
+    CloudConnectionState.RECONNECTING -> "正在重连"
+}
+
+private fun hazardLabel(level: String) = when (level) {
+    "none" -> "暂无提醒"
+    "low" -> "一般提醒"
+    "medium" -> "需要注意"
+    "high" -> "高优先级提醒"
+    "urgent" -> "紧急提醒"
+    else -> "未知"
 }

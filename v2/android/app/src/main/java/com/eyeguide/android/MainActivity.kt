@@ -23,10 +23,11 @@ import com.eyeguide.android.session.AssistLifecycle
 import com.eyeguide.android.session.AssistSessionController
 import com.eyeguide.android.speech.AndroidTtsSpeaker
 import com.eyeguide.android.ui.EyeGuideScreen
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
-    private var serverUrl: String = "https://127.0.0.1:8000"
+    private var serverUrl: String = "https://localhost:8443"
     private var accessToken: String = ""
     private lateinit var controller: AssistSessionController
     private var startAfterPermission = false
@@ -38,6 +39,8 @@ class MainActivity : ComponentActivity() {
         startAfterPermission = false
         if (granted && requested && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             controller.startAssist(this)
+        } else if (!granted && requested) {
+            controller.cameraPermissionDenied()
         }
     }
 
@@ -66,6 +69,8 @@ class MainActivity : ComponentActivity() {
                 val uiState by controller.state.collectAsStateWithLifecycle()
                 var urlInput by remember { mutableStateOf(serverUrl) }
                 var tokenInput by remember { mutableStateOf(accessToken) }
+                var configApplied by remember { mutableStateOf(false) }
+                var configError by remember { mutableStateOf<String?>(null) }
 
                 // 按 P0 约束：仅在 STARTING/RUNNING 时保持屏幕常亮，其余状态立刻释放。
                 LaunchedEffect(uiState.shouldKeepScreenOn) {
@@ -80,12 +85,22 @@ class MainActivity : ComponentActivity() {
                     state = uiState,
                     serverUrl = urlInput,
                     accessToken = tokenInput,
-                    onServerUrlChange = { urlInput = it },
-                    onAccessTokenChange = { tokenInput = it },
+                    configApplied = configApplied,
+                    configError = configError,
+                    onServerUrlChange = { urlInput = it; configApplied = false; configError = null },
+                    onAccessTokenChange = { tokenInput = it; configApplied = false; configError = null },
                     onSaveConfig = {
-                        serverUrl = urlInput.trim()
-                        accessToken = tokenInput.trim()
-                        if (serverUrl.isNotEmpty() && accessToken.isNotEmpty()) {
+                        val url = urlInput.trim().toHttpUrlOrNull()
+                        if (url == null || url.scheme != "https" || url.username.isNotEmpty() ||
+                            url.password.isNotEmpty() || url.query != null || url.fragment != null ||
+                            tokenInput.isBlank()) {
+                            configApplied = false
+                            configError = "请填写 HTTPS 服务地址和有效访问令牌；地址不能包含凭据、查询参数或片段"
+                        } else {
+                            serverUrl = url.toString().trimEnd('/')
+                            accessToken = tokenInput.trim()
+                            configApplied = true
+                            configError = null
                             controller.markSignedIn()
                         }
                     },

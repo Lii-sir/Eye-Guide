@@ -72,6 +72,13 @@ class AssistSessionController(
         _state.update { it.copy(isMuted = muted) }
     }
 
+    fun cameraPermissionDenied() {
+        if (wantsAssist || released) return
+        _state.update { it.copy(lifecycle = AssistLifecycle.ERROR,
+            lastStatusText = "未获得相机权限，辅助尚未开始",
+            lastErrorMessage = "请允许相机权限后重试；若不再弹出授权窗口，请在系统设置中允许相机访问") }
+    }
+
     fun startAssist(lifecycleOwner: LifecycleOwner) {
         if (wantsAssist || released || _state.value.lifecycle == AssistLifecycle.SIGNED_OUT) return
         if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return

@@ -80,11 +80,13 @@
 !/v2/android/**/gradle-wrapper.jar
 !/v2/android/gradlew
 !/v2/android/gradlew.bat
+!/v2/android/.gitattributes
 !/v2/android/**/*.example
 
 **/__pycache__/
 **/build/
 **/.gradle/
+**/.gradle-local/
 **/.kotlin/
 **/local.properties
 **/.env
