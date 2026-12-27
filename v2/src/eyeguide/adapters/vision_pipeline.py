@@ -77,6 +77,11 @@ class CompositeVisionPipeline:
             versions["blind_road"] = f"{self._blind_road.model_info.name}:{self._blind_road.model_info.version}"
         return versions
 
+    def model_status_snapshot(self) -> dict[str, str]:
+        return {name: model.model_info.detail for name, model in (
+            ("obstacles", self._obstacle), ("depth", self._depth), ("blind_road", self._blind_road)
+        ) if model is not None}
+
     def analyze(self, image_bytes: bytes) -> VisionResult:
         caps = self.capabilities_snapshot()
         versions = self.model_versions_snapshot()
@@ -137,8 +142,8 @@ class CompositeVisionPipeline:
                 )
 
             return VisionResult(
-                hazard_level="none",
-                hazard_summary="推理完成，等待风险评估",
+                hazard_level="unknown",
+                hazard_summary="检测完成，通行状态尚未判定",
                 status="ok",
                 capabilities=runtime_caps,
                 model_versions=versions,
@@ -160,10 +165,12 @@ class YoloObstacleDetector:
         version: str = "unknown",
         confidence_threshold: float = 0.45,
         imgsz: int = 320,
+        device: str = "cpu",
     ) -> None:
         self._model_path = Path(model_path)
         self._conf = confidence_threshold
         self._imgsz = imgsz
+        self._device = device
         self._model = None
         self._cv2 = None
         self._np = None
@@ -176,7 +183,7 @@ class YoloObstacleDetector:
         self._try_load()
 
     def _try_load(self) -> None:
-        if not self._model_path.exists():
+        if not self._model_path.is_file():
             self._info = ModelInfo(
                 name=self._model_path.name,
                 version=self._info.version,
@@ -192,6 +199,7 @@ class YoloObstacleDetector:
             self._cv2 = cv2
             self._np = np
             self._model = YOLO(str(self._model_path))
+            self._model.to(self._device)
             self._info = ModelInfo(
                 name=self._model_path.name,
                 version=self._info.version,
@@ -199,6 +207,7 @@ class YoloObstacleDetector:
                 detail="loaded",
             )
         except Exception as exc:
+            self._model = None
             self._info = ModelInfo(
                 name=self._model_path.name,
                 version=self._info.version,
@@ -226,6 +235,8 @@ class YoloObstacleDetector:
             conf=self._conf,
             imgsz=self._imgsz,
             verbose=False,
+            device=self._device,
+            save=False,
         )[0]
 
         detections: list[DetectedObject] = []

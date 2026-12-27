@@ -33,6 +33,7 @@ class SessionService:
         image_bytes: bytes,
     ) -> AcceptedFrame:
         # 收到时间由服务端时钟补充，frame_id/seq 保留用于结果与请求对应。
-        job = FrameJob(frame_id, seq, client_ts_ms, image_bytes, self._clock.wall_ms())
+        job = FrameJob(frame_id, seq, client_ts_ms, image_bytes, self._clock.wall_ms(),
+                       self._clock.monotonic() * 1000)
         replaced = await runtime.offer(job)
         return AcceptedFrame(job, replaced, runtime.dropped_pending_frames)

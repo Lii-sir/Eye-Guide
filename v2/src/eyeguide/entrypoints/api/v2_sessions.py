@@ -509,6 +509,7 @@ def build_v2_session_router(
         try:
             runtime = session_manager.create(
                 str(session_id), send_dict, format_result=format_result, format_error=format_error,
+                user_id=str(user.user_id), result_ttl_ms=limits.result_ttl_ms,
             )
         except Exception as error:
             logger.error("会话运行时初始化失败：%s", type(error).__name__)
@@ -569,12 +570,7 @@ def build_v2_session_router(
             connection_id=connection_id,
             seq=0,
             limits=limits,
-            capabilities=Capabilities(
-                backend="fake",
-                obstacles=False,
-                depth=False,
-                blind_road=False,
-            ),
+            capabilities=Capabilities(**runtime.capabilities_snapshot()),
         )
         end_reason: EndReason = "connection_lost"
         watcher: asyncio.Task | None = None

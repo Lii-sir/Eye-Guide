@@ -72,7 +72,7 @@ class HazardPostProcessor:
         # 识别不可用或已过期时，不得伪装成安全，也不得生成语音提醒。
         if raw_result.status != "ok":
             return VisionResult(
-                hazard_level="unknown" if raw_result.status == "unavailable" else raw_result.hazard_level,
+                hazard_level="unknown",
                 hazard_summary="实时感知暂不可用",
                 status=raw_result.status,
                 capabilities=raw_result.capabilities,
@@ -83,7 +83,8 @@ class HazardPostProcessor:
                 speech=None,
             )
 
-        best_level = "none"
+        # 未检出已知目标不能证明道路可通行，缺失或未知区域保持 unknown。
+        best_level = "unknown"
         primary_obj: DetectedObject | None = None
         for obj in raw_result.detections:
             level = assess_object_hazard(obj)
@@ -167,4 +168,4 @@ class HazardPostProcessor:
             return f"{dir_text}检测到 {primary_obj.label}（风险：{hazard_level}）"
         if blind_road_blocked:
             return "盲道被占用"
-        return "未检测到已知障碍物"
+        return "未检出已知目标，通行状态未知"

@@ -23,7 +23,7 @@ class FakeVisionPipeline:
     def analyze(self, image_bytes: bytes) -> VisionResult:
         return VisionResult(
             hazard_level="none",
-            hazard_summary="Fake 环境相对安全",
+            hazard_summary="Fake 模拟结果，不代表通行判断",
             status="ok",
             capabilities={"obstacles": False, "depth": False, "blind_road": False},
             model_versions={"backend": "fake"},

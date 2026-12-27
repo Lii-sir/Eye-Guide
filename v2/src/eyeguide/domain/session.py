@@ -23,6 +23,7 @@ class FrameJob:
     client_ts_ms: float
     image_bytes: bytes
     received_ts_ms: float
+    received_elapsed_ms: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

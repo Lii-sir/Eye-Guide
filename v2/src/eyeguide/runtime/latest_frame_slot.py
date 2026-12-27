@@ -25,6 +25,10 @@ class LatestFrameSlot:
     def wake(self) -> None:
         self._event.set()
 
+    async def wait_ready(self) -> None:
+        """先等待入帧再排公平执行资格，空会话不能占住全局推理工作器。"""
+        await self._event.wait()
+
     async def take(self) -> FrameJob | None:
         await self._event.wait()
         async with self._lock:

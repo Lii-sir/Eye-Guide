@@ -1,13 +1,15 @@
-"""单个原型会话的后台处理与停止生命周期，不承担身份校验。"""
+"""单会话的最新帧、推理派发与停止生命周期；身份校验由入口负责。"""
 
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from collections.abc import Awaitable, Callable
 
-from eyeguide.domain.session import FrameJob, FrameOutput, SessionState, is_stale
+from eyeguide.domain.session import BlindRoadAssessment, FrameJob, FrameOutput, SessionState, is_stale
 from eyeguide.ports.clock import Clock
 from eyeguide.ports.vision import SessionPostProcessor, VisionPipeline
+from eyeguide.ports.inference import FrameInference, InferenceStopped
 from eyeguide.runtime.latest_frame_slot import LatestFrameSlot
 
 
@@ -67,7 +69,7 @@ class SessionRuntime:
         self,
         session_id: str,
         generation: int,
-        pipeline: VisionPipeline,
+        pipeline: VisionPipeline | None,
         clock: Clock,
         send: SendMessage,
         on_stopped: Callable[[str, int], None],
@@ -75,6 +77,9 @@ class SessionRuntime:
         post_processor: SessionPostProcessor | None = None,
         format_result: ResultFormatter | None = None,
         format_error: ErrorFormatter | None = None,
+        inference_worker: FrameInference | None = None,
+        user_id: str = "",
+        result_ttl_ms: float | None = None,
     ) -> None:
         self.session_id = session_id
         self.generation = generation
@@ -83,6 +88,10 @@ class SessionRuntime:
         self.frames_received = 0
         self.frames_processed = 0
         self._pipeline = pipeline
+        self._inference = inference_worker
+        self._user_id = user_id
+        self._inference_key = f"{session_id}:{generation}"
+        self._result_ttl_ms = result_ttl_ms
         self._post_processor = post_processor
         self._format_result = format_result or _default_format_result
         self._format_error = format_error or _default_format_error
@@ -109,6 +118,13 @@ class SessionRuntime:
     def wake(self) -> None:
         self._slot.wake()
 
+    def capabilities_snapshot(self) -> dict:
+        provider = self._inference or self._pipeline
+        caps = getattr(provider, "capabilities_snapshot", lambda: {})()
+        versions = getattr(provider, "model_versions_snapshot", lambda: {"backend": "fake"})()
+        return {"backend": versions.get("backend", "fake"),
+                **{name: bool(caps.get(name, False)) for name in ("obstacles", "depth", "blind_road")}}
+
     async def stop(self, timeout: float = 0.1) -> bool:
         """幂等发起停止；返回 False 表示仍在停止中，而非资源已经释放。"""
         if self.state is SessionState.ACTIVE:
@@ -116,6 +132,8 @@ class SessionRuntime:
             discarded = await self._slot.close()
             if discarded is not None:
                 self.dropped_pending_frames += 1
+            if self._inference is not None:
+                self._inference.cancel_waiting(self._inference_key)
         if self.state is SessionState.STOPPED:
             return True
         try:
@@ -132,19 +150,40 @@ class SessionRuntime:
     async def _worker(self) -> None:
         try:
             while self.state is SessionState.ACTIVE:
-                job = await self._slot.take()
+                await self._slot.wait_ready()
                 if self.state is not SessionState.ACTIVE:
                     break
-                if job is None:
-                    continue
-                started = self._clock.monotonic()
+                job = None
                 try:
-                    # 当前用线程承载同步推理；生产推理进程与全局调度属于后续阶段。
-                    result = await asyncio.to_thread(self._pipeline.analyze, job.image_bytes)
-                    if self._post_processor is not None:
+                    if self._inference is not None:
+                        async with self._inference.turn(self._inference_key, self._user_id):
+                            if self.state is not SessionState.ACTIVE:
+                                break
+                            # 等轮到该用户再取帧，排队期间仍可替换旧帧。
+                            job = await self._slot.take()
+                            if job is None:
+                                continue
+                            started = self._clock.monotonic()
+                            result = await self._inference.infer(self._inference_key, job)
+                    else:
+                        job = await self._slot.take()
+                        if job is None:
+                            continue
+                        started = self._clock.monotonic()
+                        result = await asyncio.to_thread(self._pipeline.analyze, job.image_bytes)
+                    expired = (self._result_ttl_ms is not None and job.received_elapsed_ms is not None
+                               and self._clock.monotonic() * 1000 - job.received_elapsed_ms > self._result_ttl_ms)
+                    if expired and result.status == "ok":
+                        result = replace(result, status="expired", hazard_level="unknown", detections=(),
+                                         blind_road=BlindRoadAssessment(), speech=None)
+                    elif self._post_processor is not None and self.state is SessionState.ACTIVE:
                         result = self._post_processor.process(job, result)
+                except InferenceStopped:
+                    break
                 except Exception as exc:
-                    if self.state is SessionState.ACTIVE:
+                    if job is None:
+                        job = await self._slot.take()
+                    if self.state is SessionState.ACTIVE and job is not None:
                         try:
                             await self._send(self._format_error(job, exc))
                         except Exception:

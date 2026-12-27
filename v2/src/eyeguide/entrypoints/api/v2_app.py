@@ -1,6 +1,7 @@
 """已鉴权 V2 接口与应用生命周期；和旧本地 Fake API 分开启动。"""
 
 import asyncio
+from functools import partial
 from contextlib import asynccontextmanager
 from uuid import UUID, uuid4
 
@@ -17,6 +18,8 @@ from eyeguide.application.identity_service import IdentityService
 from eyeguide.application.session_service import SessionService
 from eyeguide.application.session_lifetime import SessionLifetime, SessionLifetimePolicy
 from eyeguide.application.runtime_instance import InstanceLeasePolicy, RuntimeInstanceService
+from eyeguide.entrypoints.api.vision_config import VisionConfig, build_worker_pipeline
+from eyeguide.domain.risk_policy import HazardPostProcessor
 from eyeguide.contracts.models import (
     ApiError,
     SessionLimits,
@@ -30,13 +33,14 @@ from eyeguide.contracts.models import (
 )
 from eyeguide.domain.identity import IdentityError, InstanceOwnershipError, VerifiedIdentity
 from eyeguide.entrypoints.api.service_config import ServiceConfig
-from eyeguide.entrypoints.api.v2_sessions import build_v2_session_router
+from eyeguide.entrypoints.api.v2_sessions import DEFAULT_LIMITS, build_v2_session_router
 from eyeguide.ports.identity import TokenVerifier
 from eyeguide.ports.clock import Clock
 from eyeguide.runtime.connection_lease import ConnectionPolicy
 from eyeguide.runtime.connection_admission import ResourceBudget, ResourceLimits
 from eyeguide.runtime.session_manager import SessionManager
 from eyeguide.runtime.session_finalizers import SessionFinalizers
+from eyeguide.runtime.inference_worker import ProcessVisionWorker, WorkerPolicy
 
 
 def create_app(
@@ -50,6 +54,7 @@ def create_app(
     resource_limits: ResourceLimits | None = None,
     session_lifetime_policy: SessionLifetimePolicy | None = None,
     instance_policy: InstanceLeasePolicy | None = None,
+    vision_config: VisionConfig | None = None,
 ) -> FastAPI:
     """通过 --factory 启动；测试必须显式注入数据库与验证器，不能靠环境绕过鉴权。"""
     owns_database = database is None
@@ -60,10 +65,23 @@ def create_app(
         verifier = verifier or JwtAccessTokenVerifier(config.issuer, config.audience, config.jwks_url)
     service = IdentityService(database)
     clock = clock or SystemClock()
-    manager = session_manager or SessionManager(FakeVisionPipeline, clock)
+    resources = ResourceBudget(resource_limits or ResourceLimits())
+    if session_manager is None:
+        vision = vision_config or VisionConfig.from_environment()
+        if vision.backend == "fake":
+            session_manager = SessionManager(FakeVisionPipeline, clock)
+        else:
+            effective_limits = session_limits or DEFAULT_LIMITS
+            worker = ProcessVisionWorker(partial(build_worker_pipeline, vision), WorkerPolicy.from_environment(
+                max_sessions=(resource_limits or ResourceLimits()).max_connections,
+                max_frame_bytes=effective_limits.max_frame_bytes),
+                backend="real" if vision.backend == "yolo" else "fake")
+            session_manager = SessionManager(None, clock, inference_worker=worker,
+                post_processor_factory=(lambda: HazardPostProcessor(clock)) if vision.backend == "yolo" else None)
+    manager = session_manager
+    inference_worker = manager.inference_worker
     session_service = SessionService(clock)
     finalizers = SessionFinalizers()
-    resources = ResourceBudget(resource_limits or ResourceLimits())
     lifetime = SessionLifetime(database, clock, session_lifetime_policy or SessionLifetimePolicy())
     instances = RuntimeInstanceService(database, instance_policy or InstanceLeasePolicy.from_environment(), instance_clock)
     shutdown_handlers = []
@@ -107,6 +125,8 @@ def create_app(
             renewer = asyncio.create_task(renew_loop(), name="instance-renewal-watch")
             await sweep_expired()
             sweeper = asyncio.create_task(sweep_loop(), name="session-expiry-watch")
+            if inference_worker is not None:
+                await inference_worker.start()
             yield
         finally:
             instances.closing = True
@@ -114,8 +134,13 @@ def create_app(
                 sweeper.cancel()
                 await asyncio.gather(sweeper, return_exceptions=True)
             try:
-                for handler in shutdown_handlers:
-                    await handler()
+                try:
+                    for handler in shutdown_handlers:
+                        await handler()
+                finally:
+                    if inference_worker is not None:
+                        # 会话已请求停止；确认工作器退出后，再让最终摘要与占用收尾。
+                        await inference_worker.close()
                 # 收尾期间继续续租，避免正常关闭过程中的旧实例被误认失效。
                 await finalizers.drain()
             finally:
@@ -135,6 +160,7 @@ def create_app(
     app.state.resource_budget = resources
     app.state.session_lifetime = lifetime
     app.state.runtime_instance = instances
+    app.state.inference_worker = inference_worker
 
     def error_response(request: Request, status: int, code: str, message: str, retryable: bool = False) -> JSONResponse:
         body = ErrorResponse(error=ApiError(

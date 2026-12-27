@@ -92,6 +92,11 @@ class P3VisionTests(unittest.TestCase):
         self.assertEqual(final.hazard_level, "unknown")
         self.assertIsNone(final.speech)
 
+        known_classes_only = CompositeVisionPipeline(obstacle_detector=_StubObstacleDetector([[]]))
+        empty = post.process(job, known_classes_only.analyze(b"img"))
+        self.assertEqual(empty.hazard_level, "unknown")
+        self.assertIsNone(empty.speech)
+
     def test_yolo_missing_weights_degrades_gracefully(self) -> None:
         detector = YoloObstacleDetector("non_existent_weights.pt", version="test")
         self.assertFalse(detector.model_info.available)
@@ -187,6 +192,8 @@ class P3VisionTests(unittest.TestCase):
                         ) as ws:
                             ready = ServerMessage.model_validate(ws.receive_json()).root
                             self.assertEqual(ready.type, "session.ready")
+                            self.assertEqual(ready.capabilities.backend, "real")
+                            self.assertTrue(ready.capabilities.obstacles)
                             frame_id = str(uuid4())
                             ws.send_json({
                                 "type": "sensor.frame",

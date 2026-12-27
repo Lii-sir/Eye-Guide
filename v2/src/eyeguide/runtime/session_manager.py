@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 from eyeguide.ports.clock import Clock
 from eyeguide.ports.vision import SessionPostProcessor, VisionPipeline
+from eyeguide.ports.inference import FrameInference
 from eyeguide.runtime.session_runtime import ErrorFormatter, ResultFormatter, SendMessage, SessionRuntime
 
 
@@ -14,11 +15,15 @@ class SessionManager:
 
     def __init__(
         self,
-        pipeline_factory: Callable[[], VisionPipeline],
+        pipeline_factory: Callable[[], VisionPipeline] | None,
         clock: Clock,
         post_processor_factory: Callable[[], SessionPostProcessor] | None = None,
+        *, inference_worker: FrameInference | None = None,
     ) -> None:
         self._pipeline_factory = pipeline_factory
+        if pipeline_factory is None and inference_worker is None:
+            raise ValueError("必须配置感知管道或推理工作器")
+        self.inference_worker = inference_worker
         self._post_processor_factory = post_processor_factory
         self._clock = clock
         self._generation = 0
@@ -31,6 +36,8 @@ class SessionManager:
         *,
         format_result: ResultFormatter | None = None,
         format_error: ErrorFormatter | None = None,
+        user_id: str | None = None,
+        result_ttl_ms: float | None = None,
     ) -> SessionRuntime:
         # 每次创建分配独立代次和每会话后处理器；不把上一条连接的运行状态交给新连接。
         self._generation += 1
@@ -38,13 +45,16 @@ class SessionManager:
         runtime = SessionRuntime(
             session_id,
             self._generation,
-            self._pipeline_factory(),
+            self._pipeline_factory() if self._pipeline_factory is not None else None,
             self._clock,
             send,
             self._on_stopped,
             post_processor=post_processor,
             format_result=format_result,
             format_error=format_error,
+            inference_worker=self.inference_worker,
+            user_id=user_id or session_id,
+            result_ttl_ms=result_ttl_ms,
         )
         self._sessions[runtime.generation] = runtime
         return runtime
