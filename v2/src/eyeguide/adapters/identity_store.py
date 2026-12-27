@@ -1,11 +1,11 @@
 """PostgreSQL 身份仓储；SQLite 分支只用于无需外部服务的开发回归。"""
 
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Iterator
 from uuid import UUID, uuid4
 
-from sqlalchemy import create_engine, event, select, text
+from sqlalchemy import and_, create_engine, event, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, sessionmaker
@@ -13,13 +13,14 @@ from sqlalchemy.orm import Session, sessionmaker
 from eyeguide.adapters.identity_models import (
     AssistSessionRecord,
     DeviceRecord,
+    RequestDeduplicationRecord,
     UserRecord,
     UserSettingsRecord,
 )
 from eyeguide.domain.identity import Device, IdentityError, User, VerifiedIdentity
 
 
-SCHEMA_REVISION = "0002_settings_sessions"
+SCHEMA_REVISION = "0003_session_requests"
 
 
 class SqlIdentityRepository:
@@ -132,6 +133,34 @@ class SqlIdentityRepository:
         self._session.flush()
         return record
 
+    def create_session_idempotently(
+        self, user_id: UUID, device_id: UUID, key: UUID, fingerprint: str
+    ) -> AssistSessionRecord:
+        """调用者先锁定用户行；同键重试、创建会话和记录幂等结果保持一个事务。"""
+        operation = "create_assist_session_v2"
+        now = datetime.now(timezone.utc)
+        previous = self._session.get(RequestDeduplicationRecord, (user_id, operation, key))
+        if previous is not None:
+            expires_at = previous.expires_at
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
+            if expires_at > now:
+                if previous.request_fingerprint != fingerprint:
+                    raise IdentityError("IDEMPOTENCY_CONFLICT", "幂等键已用于不同的创建请求")
+                record = self.get_assist_session(user_id, previous.session_id)
+                if record is None:
+                    raise IdentityError("INTERNAL_ERROR", "幂等记录关联的会话不可用")
+                return record
+            self._session.delete(previous)
+            self._session.flush()
+        record = self.create_assist_session(user_id, device_id)
+        self._session.add(RequestDeduplicationRecord(
+            user_id=user_id, operation=operation, key=key, request_fingerprint=fingerprint,
+            session_id=record.id, created_at=now, expires_at=now + timedelta(hours=24),
+        ))
+        self._session.flush()
+        return record
+
     def get_assist_session(self, user_id: UUID, session_id: UUID) -> AssistSessionRecord | None:
         return self._session.scalar(
             select(AssistSessionRecord).where(
@@ -140,15 +169,21 @@ class SqlIdentityRepository:
             )
         )
 
-    def list_assist_sessions(self, user_id: UUID, limit: int = 50) -> list[AssistSessionRecord]:
-        return list(
-            self._session.scalars(
-                select(AssistSessionRecord)
-                .where(AssistSessionRecord.user_id == user_id)
-                .order_by(AssistSessionRecord.started_at.desc())
-                .limit(limit)
-            )
-        )
+    def list_assist_sessions(
+        self, user_id: UUID, limit: int = 50, cursor: UUID | None = None
+    ) -> list[AssistSessionRecord]:
+        query = select(AssistSessionRecord).where(AssistSessionRecord.user_id == user_id)
+        if cursor is not None:
+            # 游标只是位置，不是权限；必须先在本人记录中找到锚点。
+            anchor = self.get_assist_session(user_id, cursor)
+            if anchor is None:
+                raise IdentityError("BAD_MESSAGE", "分页游标无效")
+            query = query.where(or_(
+                AssistSessionRecord.started_at < anchor.started_at,
+                and_(AssistSessionRecord.started_at == anchor.started_at, AssistSessionRecord.id < anchor.id),
+            ))
+        query = query.order_by(AssistSessionRecord.started_at.desc(), AssistSessionRecord.id.desc()).limit(limit)
+        return list(self._session.scalars(query))
 
     def mark_assist_session_active(self, user_id: UUID, session_id: UUID) -> AssistSessionRecord | None:
         record = self._session.scalar(

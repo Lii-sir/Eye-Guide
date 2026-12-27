@@ -41,6 +41,20 @@ class PostgresIdentityTests(unittest.TestCase):
             installation = uuid4()
             device = service.register_device(alice, installation, "phone", "0.1.0")
             self.assertEqual(service.register_device(alice, installation, "phone", "0.1.0").device_id, device.device_id)
+            key = uuid4()
+            with database.transaction() as repository:
+                user = repository.get_or_create_user(alice)
+                first_session = repository.create_session_idempotently(user.user_id, device.device_id, key, "a" * 64)
+            with database.transaction() as repository:
+                user = repository.get_or_create_user(alice)
+                retry = repository.create_session_idempotently(user.user_id, device.device_id, key, "a" * 64)
+                self.assertEqual(retry.id, first_session.id)
+                second_session = repository.create_session_idempotently(user.user_id, device.device_id, uuid4(), "b" * 64)
+            with database.transaction() as repository:
+                page = repository.list_assist_sessions(device.user_id, limit=1)
+                self.assertEqual(page[0].id, second_session.id)
+                following = repository.list_assist_sessions(device.user_id, limit=1, cursor=second_session.id)
+                self.assertEqual(following[0].id, first_session.id)
             with self.assertRaises(IdentityError) as caught:
                 service.revoke_device(bob, device.device_id)
             self.assertEqual(caught.exception.code, "NOT_FOUND")

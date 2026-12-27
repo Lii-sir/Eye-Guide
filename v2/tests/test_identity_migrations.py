@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 from alembic import command
 from alembic.autogenerate import compare_metadata
@@ -16,6 +17,8 @@ from sqlalchemy.exc import IntegrityError
 
 from eyeguide.adapters.identity_models import IdentityBase
 from eyeguide.adapters.identity_store import IdentityDatabase, SCHEMA_REVISION
+from eyeguide.application.identity_service import IdentityService
+from eyeguide.domain.identity import VerifiedIdentity
 from identity_support import PROJECT_ROOT, migrate
 
 
@@ -32,7 +35,7 @@ class IdentityMigrationTests(unittest.TestCase):
         self.database.assert_schema()
         self.assertEqual(
             set(inspect(self.database.engine).get_table_names()),
-            {"users", "devices", "user_settings", "assist_sessions", "alembic_version"},
+            {"users", "devices", "user_settings", "assist_sessions", "request_deduplications", "alembic_version"},
         )
         with self.database.engine.connect() as connection:
             context = MigrationContext.configure(connection)
@@ -47,6 +50,22 @@ class IdentityMigrationTests(unittest.TestCase):
         self.assertNotIn("users", inspect(self.database.engine).get_table_names())
         migrate(self.database)
         self.database.assert_schema()
+
+    def test_existing_sessions_survive_upgrade_from_0002(self) -> None:
+        migrate(self.database, "0002_settings_sessions")
+        identity = VerifiedIdentity("https://migration.example.invalid", "existing-user")
+        service = IdentityService(self.database)
+        device = service.register_device(identity, uuid4(), "phone", "0.1.0")
+        with self.database.transaction() as repository:
+            original = repository.create_assist_session(device.user_id, device.device_id)
+        migrate(self.database)
+        self.database.assert_schema()
+        with self.database.transaction() as repository:
+            restored = repository.get_assist_session(device.user_id, original.id)
+        self.assertEqual(restored.id, original.id)
+        self.assertEqual(restored.state, "created")
+        with self.database.engine.connect() as connection:
+            self.assertEqual(connection.execute(text("SELECT count(*) FROM request_deduplications")).scalar(), 0)
 
     def test_future_schema_is_not_silently_accepted(self) -> None:
         migrate(self.database)

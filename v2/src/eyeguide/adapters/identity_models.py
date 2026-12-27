@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Integer, String, UniqueConstraint, Uuid
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, String, UniqueConstraint, Uuid
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -69,6 +69,7 @@ class UserSettingsRecord(IdentityBase):
 class AssistSessionRecord(IdentityBase):
     __tablename__ = "assist_sessions"
     __table_args__ = (
+        Index("ix_assist_sessions_owner_page", "user_id", "started_at", "id"),
         CheckConstraint(
             "state IN ('created', 'active', 'stopping', 'ended', 'interrupted')",
             name="ck_assist_sessions_state",
@@ -93,3 +94,20 @@ class AssistSessionRecord(IdentityBase):
     frames_received: Mapped[int] = mapped_column(Integer)
     frames_processed: Mapped[int] = mapped_column(Integer)
     frames_dropped: Mapped[int] = mapped_column(Integer)
+
+
+class RequestDeduplicationRecord(IdentityBase):
+    """创建请求与会话在同一事务提交，幂等键只在所属用户和操作内有效。"""
+
+    __tablename__ = "request_deduplications"
+    __table_args__ = (
+        CheckConstraint("expires_at > created_at", name="ck_request_deduplications_expiry"),
+    )
+
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    operation: Mapped[str] = mapped_column(String(48), primary_key=True)
+    key: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    request_fingerprint: Mapped[str] = mapped_column(String(64))
+    session_id: Mapped[UUID] = mapped_column(ForeignKey("assist_sessions.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

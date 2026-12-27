@@ -74,7 +74,8 @@ def create_app(
     @app.exception_handler(IdentityError)
     async def identity_error(request: Request, error: IdentityError) -> JSONResponse:
         status = {"AUTH_REQUIRED": 401, "AUTH_EXPIRED": 401, "FORBIDDEN": 403,
-                  "DEVICE_REVOKED": 403, "NOT_FOUND": 404, "REVISION_CONFLICT": 409}.get(
+                  "DEVICE_REVOKED": 403, "NOT_FOUND": 404, "REVISION_CONFLICT": 409,
+                  "IDEMPOTENCY_CONFLICT": 409, "BAD_MESSAGE": 400}.get(
                       error.code, 503 if error.retryable else 500
                   )
         return error_response(request, status, error.code, error.message, error.retryable)

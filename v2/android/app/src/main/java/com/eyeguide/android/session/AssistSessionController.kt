@@ -50,6 +50,7 @@ class AssistSessionController(
     private val messageSeq = AtomicLong(0L)
 
     private var registeredDeviceId: String? = null
+    private var pendingCreationKey: String? = null
     private var activeWebSocket: WebSocket? = null
     private var heartbeatJob: Job? = null
     private var reconnectJob: Job? = null
@@ -79,6 +80,7 @@ class AssistSessionController(
 
         currentLifecycleOwner = lifecycleOwner
         val token = operationSeq.incrementAndGet()
+        pendingCreationKey = UUID.randomUUID().toString()
         reconnectJob?.cancel()
         _state.update {
             it.copy(
@@ -96,6 +98,7 @@ class AssistSessionController(
     fun stopAssist(reason: String = "user_stop") {
         // 递增操作代次，确保任何尚未完成的建连/重连回调被立即丢弃。
         operationSeq.incrementAndGet()
+        pendingCreationKey = null
         reconnectJob?.cancel()
         heartbeatJob?.cancel()
         capturer.stop()
@@ -164,12 +167,16 @@ class AssistSessionController(
                 }
             }
 
-            val session = apiClient.createSession(deviceId)
+            if (operationSeq.get() != token) return
+            // 创建响应丢失时保留键重试；已建立会话后的重新建连才使用新键。
+            val creationKey = pendingCreationKey ?: UUID.randomUUID().toString().also { pendingCreationKey = it }
+            val session = apiClient.createSession(deviceId, creationKey)
             if (operationSeq.get() != token) {
                 runCatching { apiClient.stopSession(session.sessionId, "user_stop") }
                 return
             }
 
+            pendingCreationKey = null
             messageSeq.set(0L)
             activeWebSocket = apiClient.openSessionStream(
                 sessionId = session.sessionId,

@@ -27,6 +27,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 interface StreamCallbacks {
@@ -65,14 +66,18 @@ class EyeGuideApiClient(
         postJson("/api/v2/devices", json.encodeToString(request))
     }
 
-    suspend fun createSession(deviceId: String): SessionView = withContext(Dispatchers.IO) {
+    suspend fun createSession(
+        deviceId: String,
+        idempotencyKey: String = UUID.randomUUID().toString(),
+    ): SessionView = withContext(Dispatchers.IO) {
         val body = json.encodeToString(CreateSessionRequest(deviceId = deviceId))
-        postJson("/api/v2/sessions", body)
+        // 同一次创建操作重试必须沿用同一个键，避免响应丢失后产生重复会话。
+        postJson("/api/v2/assist-sessions", body, idempotencyKey)
     }
 
     suspend fun stopSession(sessionId: String, reason: String): SessionView = withContext(Dispatchers.IO) {
         val body = json.encodeToString(StopSessionRequest(reason = reason))
-        postJson("/api/v2/sessions/$sessionId/stop", body)
+        postJson("/api/v2/assist-sessions/$sessionId/stop", body)
     }
 
     suspend fun getSettings(): SettingsView = withContext(Dispatchers.IO) {
@@ -109,7 +114,7 @@ class EyeGuideApiClient(
             else -> base
         }
         val req = Request.Builder()
-            .url("$wsBase/api/v2/sessions/$sessionId/stream")
+            .url("$wsBase/api/v2/assist-sessions/$sessionId/stream")
             .header("Authorization", "Bearer ${requireToken()}")
             .build()
 
@@ -148,12 +153,13 @@ class EyeGuideApiClient(
     fun sendStop(ws: WebSocket, message: StopMessage): Boolean =
         ws.send(json.encodeToString(message))
 
-    private inline fun <reified T> postJson(path: String, payload: String): T {
-        val req = Request.Builder()
+    private inline fun <reified T> postJson(path: String, payload: String, idempotencyKey: String? = null): T {
+        val builder = Request.Builder()
             .url("${normalizeBaseUrl()}$path")
             .header("Authorization", "Bearer ${requireToken()}")
             .post(payload.toRequestBody(jsonMediaType))
-            .build()
+        if (idempotencyKey != null) builder.header("Idempotency-Key", idempotencyKey)
+        val req = builder.build()
         httpClient.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}: $raw")

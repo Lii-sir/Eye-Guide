@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import hashlib
+import json
 from datetime import datetime, timezone
 from typing import Any, Callable
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Header, Query, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
 from eyeguide.adapters.identity_models import AssistSessionRecord
@@ -153,26 +155,56 @@ def build_v2_session_router(
             raise IdentityError("NOT_FOUND", "未找到会话")
         return record
 
-    @router.post("/api/v2/sessions", response_model=SessionView)
-    def create_session(
-        body: CreateSession,
-        identity: VerifiedIdentity = Depends(current_identity),
-    ) -> SessionView:
-        device = identity_service.require_active_device(identity, body.device_id)
+    def _create_session(body: CreateSession, identity: VerifiedIdentity, key: UUID) -> SessionView:
+        fingerprint = hashlib.sha256(json.dumps(
+            body.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")).hexdigest()
+        # 用户锁、设备验证与幂等写入保持同一事务，避免撤销或并发重试穿过检查窗口。
         with database.transaction() as repository:
-            record = repository.create_assist_session(device.user_id, device.device_id)
+            user = repository.get_or_create_user(identity)
+            if user.state != "active":
+                raise IdentityError("FORBIDDEN", "账户已停用")
+            device = repository.get_owned_device(user.user_id, body.device_id)
+            if device is None:
+                raise IdentityError("NOT_FOUND", "未找到设备")
+            if device.state == "revoked":
+                raise IdentityError("DEVICE_REVOKED", "设备已撤销")
+            record = repository.create_session_idempotently(user.user_id, device.device_id, key, fingerprint)
         return _to_session_view(record)
 
-    @router.get("/api/v2/sessions", response_model=SessionPage)
+    @router.post("/api/v2/assist-sessions", response_model=SessionView, status_code=201)
+    def create_session(
+        body: CreateSession,
+        idempotency_key: UUID = Header(alias="Idempotency-Key"),
+        identity: VerifiedIdentity = Depends(current_identity),
+    ) -> SessionView:
+        return _create_session(body, identity, idempotency_key)
+
+    @router.post("/api/v2/sessions", response_model=SessionView, include_in_schema=False)
+    def create_legacy_session(
+        body: CreateSession,
+        idempotency_key: UUID | None = Header(default=None, alias="Idempotency-Key"),
+        identity: VerifiedIdentity = Depends(current_identity),
+    ) -> SessionView:
+        # 旧客户端未传键时保留每次新建的行为；新客户端必须使用正式路径并传键。
+        return _create_session(body, identity, idempotency_key or uuid4())
+
+    @router.get("/api/v2/sessions", response_model=SessionPage, include_in_schema=False)
+    @router.get("/api/v2/assist-sessions", response_model=SessionPage)
     def list_sessions(
+        limit: int = Query(default=20, ge=1, le=100),
+        cursor: UUID | None = Query(default=None),
         identity: VerifiedIdentity = Depends(current_identity),
     ) -> SessionPage:
         user = identity_service.current_user(identity)
         with database.transaction() as repository:
-            records = repository.list_assist_sessions(user.user_id)
-        return SessionPage(items=[_to_session_view(item) for item in records], next_cursor=None)
+            records = repository.list_assist_sessions(user.user_id, limit=limit + 1, cursor=cursor)
+        page = records[:limit]
+        next_cursor = str(page[-1].id) if len(records) > limit else None
+        return SessionPage(items=[_to_session_view(item) for item in page], next_cursor=next_cursor)
 
-    @router.get("/api/v2/sessions/{session_id}", response_model=SessionView)
+    @router.get("/api/v2/sessions/{session_id}", response_model=SessionView, include_in_schema=False)
+    @router.get("/api/v2/assist-sessions/{session_id}", response_model=SessionView)
     def get_session(
         session_id: UUID,
         identity: VerifiedIdentity = Depends(current_identity),
@@ -181,7 +213,8 @@ def build_v2_session_router(
         record = _require_owned_session(user.user_id, session_id)
         return _to_session_view(record)
 
-    @router.post("/api/v2/sessions/{session_id}/stop", response_model=SessionView)
+    @router.post("/api/v2/sessions/{session_id}/stop", response_model=SessionView, include_in_schema=False)
+    @router.post("/api/v2/assist-sessions/{session_id}/stop", response_model=SessionView)
     async def stop_session(
         session_id: UUID,
         body: StopSession,
@@ -198,6 +231,7 @@ def build_v2_session_router(
         return _to_session_view(record)
 
     @router.websocket("/api/v2/sessions/{session_id}/stream")
+    @router.websocket("/api/v2/assist-sessions/{session_id}/stream")
     async def session_stream(websocket: WebSocket, session_id: UUID) -> None:
         token = _extract_bearer_token(websocket)
         if token is None:
