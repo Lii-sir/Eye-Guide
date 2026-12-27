@@ -1,4 +1,4 @@
-"""P1 第一小步：已鉴权的用户与设备接口，和旧本地 Fake API 分开启动。"""
+"""已鉴权 V2 接口与应用生命周期；和旧本地 Fake API 分开启动。"""
 
 import asyncio
 from contextlib import asynccontextmanager
@@ -15,6 +15,7 @@ from eyeguide.adapters.fake import FakeVisionPipeline, SystemClock
 from eyeguide.adapters.identity_store import IdentityDatabase
 from eyeguide.application.identity_service import IdentityService
 from eyeguide.application.session_service import SessionService
+from eyeguide.application.session_lifetime import SessionLifetime, SessionLifetimePolicy
 from eyeguide.contracts.models import (
     ApiError,
     SessionLimits,
@@ -46,6 +47,7 @@ def create_app(
     session_limits: SessionLimits | None = None,
     connection_policy: ConnectionPolicy | None = None,
     resource_limits: ResourceLimits | None = None,
+    session_lifetime_policy: SessionLifetimePolicy | None = None,
 ) -> FastAPI:
     """通过 --factory 启动；测试必须显式注入数据库与验证器，不能靠环境绕过鉴权。"""
     owns_database = database is None
@@ -59,15 +61,36 @@ def create_app(
     session_service = SessionService(clock)
     finalizers = SessionFinalizers()
     resources = ResourceBudget(resource_limits or ResourceLimits())
+    lifetime = SessionLifetime(database, clock, session_lifetime_policy or SessionLifetimePolicy())
     bearer = HTTPBearer(auto_error=False, scheme_name="accessToken")
+
+    async def sweep_expired():
+        task = asyncio.create_task(asyncio.to_thread(lifetime.expire_all), name="session-expiry")
+        finalizers.track(task)
+        return await asyncio.shield(task)
+
+    async def sweep_loop():
+        while True:
+            await asyncio.sleep(lifetime.policy.sweep_interval_seconds)
+            try:
+                await sweep_expired()
+            except SQLAlchemyError:
+                # 后台任务登记已记录脱敏失败；后续周期重试，接口自身仍执行期限检查。
+                pass
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        sweeper = None
         try:
             # 不在 Web 启动时建表；迁移必须先由明确的管理命令执行。
             await asyncio.to_thread(database.assert_schema)
+            await sweep_expired()
+            sweeper = asyncio.create_task(sweep_loop(), name="session-expiry-watch")
             yield
         finally:
+            if sweeper is not None:
+                sweeper.cancel()
+                await asyncio.gather(sweeper, return_exceptions=True)
             # 数据库关闭前先等待收尾；超时如实失败，不提前销毁仍被收尾使用的连接池。
             await finalizers.drain()
             if owns_database:
@@ -79,6 +102,7 @@ def create_app(
     app = FastAPI(title="EyeGuide authenticated API", version="2.0.0", lifespan=lifespan, responses=errors)
     app.state.session_finalizers = finalizers
     app.state.resource_budget = resources
+    app.state.session_lifetime = lifetime
 
     def error_response(request: Request, status: int, code: str, message: str, retryable: bool = False) -> JSONResponse:
         body = ErrorResponse(error=ApiError(
@@ -175,6 +199,7 @@ def create_app(
             service, database, verifier, current_identity, manager, session_service, finalizers,
             clock=clock, limits=session_limits, policy=connection_policy,
             resources=resources,
+            lifetime=lifetime,
         )
     )
 

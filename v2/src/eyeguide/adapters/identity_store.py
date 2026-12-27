@@ -20,7 +20,7 @@ from eyeguide.adapters.identity_models import (
 from eyeguide.domain.identity import Device, IdentityError, User, VerifiedIdentity
 
 
-SCHEMA_REVISION = "0003_session_requests"
+SCHEMA_REVISION = "0004_session_expiry"
 
 
 class SqlIdentityRepository:
@@ -129,13 +129,15 @@ class SqlIdentityRepository:
         self._session.flush()
         return record
 
-    def create_assist_session(self, user_id: UUID, device_id: UUID) -> AssistSessionRecord:
+    def create_assist_session(
+        self, user_id: UUID, device_id: UUID, *, started_at: datetime | None = None
+    ) -> AssistSessionRecord:
         record = AssistSessionRecord(
             id=uuid4(),
             user_id=user_id,
             device_id=device_id,
             state="created",
-            started_at=datetime.now(timezone.utc),
+            started_at=started_at or datetime.now(timezone.utc),
             ended_at=None,
             end_reason=None,
             frames_received=0,
@@ -147,11 +149,11 @@ class SqlIdentityRepository:
         return record
 
     def create_session_idempotently(
-        self, user_id: UUID, device_id: UUID, key: UUID, fingerprint: str
+        self, user_id: UUID, device_id: UUID, key: UUID, fingerprint: str, *, now: datetime | None = None
     ) -> AssistSessionRecord:
         """调用者先锁定用户行；同键重试、创建会话和记录幂等结果保持一个事务。"""
         operation = "create_assist_session_v2"
-        now = datetime.now(timezone.utc)
+        now = now or datetime.now(timezone.utc)
         previous = self._session.get(RequestDeduplicationRecord, (user_id, operation, key))
         if previous is not None:
             expires_at = previous.expires_at
@@ -166,7 +168,7 @@ class SqlIdentityRepository:
                 return record
             self._session.delete(previous)
             self._session.flush()
-        record = self.create_assist_session(user_id, device_id)
+        record = self.create_assist_session(user_id, device_id, started_at=now)
         self._session.add(RequestDeduplicationRecord(
             user_id=user_id, operation=operation, key=key, request_fingerprint=fingerprint,
             session_id=record.id, created_at=now, expires_at=now + timedelta(hours=24),
@@ -198,12 +200,30 @@ class SqlIdentityRepository:
         query = query.order_by(AssistSessionRecord.started_at.desc(), AssistSessionRecord.id.desc()).limit(limit)
         return list(self._session.scalars(query))
 
-    def mark_assist_session_active(self, user_id: UUID, session_id: UUID) -> AssistSessionRecord | None:
+    def expire_unconnected_sessions(
+        self, cutoff: datetime, ended_at: datetime, user_id: UUID | None = None
+    ) -> int:
+        query = update(AssistSessionRecord).where(
+            AssistSessionRecord.state == "created", AssistSessionRecord.started_at <= cutoff,
+        )
+        if user_id is not None:
+            query = query.where(AssistSessionRecord.user_id == user_id)
+        # 与激活操作竞争时由数据库状态条件决定唯一胜者，绝不全局回收 active/stopping。
+        return self._session.execute(query.values(
+            state="interrupted", ended_at=ended_at, end_reason="start_timeout",
+        )).rowcount
+
+    def mark_assist_session_active(
+        self, user_id: UUID, session_id: UUID, *, created_after: datetime | None = None
+    ) -> AssistSessionRecord | None:
         # 数据库条件更新只允许一次 created→active，独立 API 实例也不能重复激活。
-        changed = self._session.execute(update(AssistSessionRecord).where(
+        query = update(AssistSessionRecord).where(
             AssistSessionRecord.id == session_id, AssistSessionRecord.user_id == user_id,
             AssistSessionRecord.state == "created",
-        ).values(state="active")).rowcount
+        )
+        if created_after is not None:
+            query = query.where(AssistSessionRecord.started_at > created_after)
+        changed = self._session.execute(query.values(state="active")).rowcount
         if changed != 1:
             return None
         return self.get_assist_session(user_id, session_id)
@@ -227,6 +247,8 @@ class SqlIdentityRepository:
         frames_received: int,
         frames_processed: int,
         frames_dropped: int,
+        *,
+        ended_at: datetime | None = None,
     ) -> AssistSessionRecord | None:
         record = self._session.scalar(
             select(AssistSessionRecord)
@@ -238,7 +260,7 @@ class SqlIdentityRepository:
         if record.state in ("ended", "interrupted"):
             return record
         record.state = state
-        record.ended_at = datetime.now(timezone.utc)
+        record.ended_at = ended_at or datetime.now(timezone.utc)
         record.end_reason = end_reason
         record.frames_received = frames_received
         record.frames_processed = frames_processed

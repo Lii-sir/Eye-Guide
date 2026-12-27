@@ -174,7 +174,7 @@ class SessionStoppingTests(unittest.TestCase):
                             break
                         time.sleep(0.01)
                     self.assertEqual(record["state"], "stopping")
-                    self.assertEqual(self.app.state.session_finalizers.pending_count, 1)
+                    self.assertGreaterEqual(self.app.state.session_finalizers.pending_count, 1)
                     release.start()
             with self.database.transaction() as repository:
                 user = repository.get_or_create_user(self.tokens.verifier.verify(self.headers["Authorization"][7:]))

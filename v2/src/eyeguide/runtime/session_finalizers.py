@@ -18,7 +18,8 @@ class SessionFinalizers:
 
     def _completed(self, task: asyncio.Task) -> None:
         self._tasks.discard(task)
-        category = "图像校验" if task.get_name().startswith("image-check-") else "会话收尾"
+        category = ("图像校验" if task.get_name().startswith("image-check-") else
+                    "会话期限检查" if task.get_name() == "session-expiry" else "会话收尾")
         if task.cancelled():
             self.failures += 1
             logger.error("%s任务被取消，不能视为已完成", category)

@@ -23,6 +23,7 @@ from eyeguide.adapters.identity_store import IdentityDatabase
 from eyeguide.adapters.frame_validation import validate_jpeg
 from eyeguide.application.identity_service import IdentityService
 from eyeguide.application.session_service import SessionService
+from eyeguide.application.session_lifetime import SessionLifetime
 from eyeguide.contracts.models import (
     ApiError,
     BlindRoad,
@@ -169,6 +170,7 @@ def build_v2_session_router(
     *,
     clock: Clock,
     resources: ResourceBudget,
+    lifetime: SessionLifetime,
     limits: SessionLimits | None = None,
     policy: ConnectionPolicy | None = None,
 ) -> APIRouter:
@@ -182,6 +184,7 @@ def build_v2_session_router(
     def _require_owned_session(user_id: UUID, session_id: UUID) -> AssistSessionRecord:
         """在接触运行时前验证归属；不存在和属于他人的会话统一视为未找到。"""
         with database.transaction() as repository:
+            lifetime.expire(repository, user_id)
             record = repository.get_assist_session(user_id, session_id)
         if record is None:
             raise IdentityError("NOT_FOUND", "未找到会话")
@@ -213,6 +216,7 @@ def build_v2_session_router(
                 frames_received,
                 frames_processed,
                 frames_dropped,
+                ended_at=lifetime.now(),
             )
         if record is None:
             raise IdentityError("NOT_FOUND", "未找到会话")
@@ -271,7 +275,9 @@ def build_v2_session_router(
                 raise IdentityError("NOT_FOUND", "未找到设备")
             if device.state == "revoked":
                 raise IdentityError("DEVICE_REVOKED", "设备已撤销")
-            record = repository.create_session_idempotently(user.user_id, device.device_id, key, fingerprint)
+            lifetime.expire(repository, user.user_id)
+            record = repository.create_session_idempotently(user.user_id, device.device_id, key, fingerprint,
+                                                          now=lifetime.now())
         return _to_session_view(record)
 
     @router.post("/api/v2/assist-sessions", response_model=SessionView, status_code=201)
@@ -300,6 +306,7 @@ def build_v2_session_router(
     ) -> SessionPage:
         user = identity_service.current_user(identity)
         with database.transaction() as repository:
+            lifetime.expire(repository, user.user_id)
             records = repository.list_assist_sessions(user.user_id, limit=limit + 1, cursor=cursor)
         page = records[:limit]
         next_cursor = str(page[-1].id) if len(records) > limit else None
@@ -374,7 +381,10 @@ def build_v2_session_router(
     ) -> None:
         await asyncio.wait_for(websocket.accept(), policy.send_timeout_seconds)
         with database.transaction() as repository:
-            active_record = repository.mark_assist_session_active(user.user_id, session_id)
+            now = lifetime.now()
+            cutoff = lifetime.cutoff(now)
+            repository.expire_unconnected_sessions(cutoff, now, user.user_id)
+            active_record = repository.mark_assist_session_active(user.user_id, session_id, created_after=cutoff)
         if active_record is None or active_record.state != "active":
             await websocket.close(code=1008, reason="CONNECTION_CONFLICT")
             return

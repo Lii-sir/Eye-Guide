@@ -1,4 +1,4 @@
-"""P1 首次迁移的关系模型；原型 SqliteStore 的旧表不在此元数据中。"""
+"""V2 身份、偏好、会话与幂等数据模型；原型 SqliteStore 旧表另行保留。"""
 
 from datetime import datetime
 from uuid import UUID
@@ -70,6 +70,7 @@ class AssistSessionRecord(IdentityBase):
     __tablename__ = "assist_sessions"
     __table_args__ = (
         Index("ix_assist_sessions_owner_page", "user_id", "started_at", "id"),
+        Index("ix_assist_sessions_state_start", "state", "started_at"),
         CheckConstraint(
             "state IN ('created', 'active', 'stopping', 'ended', 'interrupted')",
             name="ck_assist_sessions_state",
