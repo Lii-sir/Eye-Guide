@@ -6,13 +6,17 @@ import base64
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import SQLAlchemyError
 
+from eyeguide.adapters.fake import FakeVisionPipeline, SystemClock
 from eyeguide.adapters.identity_store import IdentityDatabase
 from eyeguide.contracts.models import ServerMessage, SessionView
 from eyeguide.entrypoints.api.v2_app import create_app
+from eyeguide.runtime.session_manager import SessionManager
 from identity_support import TokenFixture, migrate
 
 
@@ -169,6 +173,79 @@ class V2SessionApiTests(unittest.TestCase):
         )
         self.assertEqual(revoked_create.status_code, 403)
         self.assertEqual(revoked_create.json()["error"]["code"], "DEVICE_REVOKED")
+
+    def test_foreign_stop_does_not_interrupt_active_runtime(self) -> None:
+        """404 不仅要保护记录，也必须保证他人的活动帧处理没有被提前停止。"""
+        manager = SessionManager(FakeVisionPipeline, SystemClock())
+        app = create_app(database=self.database, verifier=self.tokens.verifier, session_manager=manager)
+        # HTTP 与 WebSocket 共用一个事件循环，模拟同一服务实例上的并发请求。
+        with TestClient(app) as client:
+            alice_headers = self._headers("alice")
+            device_id = self._register_device("alice")
+            created = client.post("/api/v2/sessions", headers=alice_headers, json={
+                "device_id": device_id, "protocol_version": "2.0",
+            })
+            session_id = created.json()["session_id"]
+            with client.websocket_connect(f"/api/v2/sessions/{session_id}/stream", headers=alice_headers) as ws:
+                ready = ws.receive_json()
+                self.assertEqual(manager.active_count, 1)
+                response = client.post(f"/api/v2/sessions/{session_id}/stop",
+                                       headers=self._headers("bob"), json={"reason": "user_stop"})
+                self.assertEqual(response.status_code, 404)
+                self.assertEqual(response.json()["error"]["code"], "NOT_FOUND")
+                self.assertEqual(manager.active_count, 1, "越权请求不能停止他人的运行任务")
+                current = client.get(f"/api/v2/sessions/{session_id}", headers=alice_headers)
+                self.assertEqual(current.json()["state"], "active")
+
+                # 数据库无法验证归属时应拒绝操作，而不是先停任务再返回错误。
+                with patch("eyeguide.adapters.identity_store.SqlIdentityRepository.get_assist_session",
+                           side_effect=SQLAlchemyError("private storage detail")):
+                    unavailable = client.post(f"/api/v2/sessions/{session_id}/stop",
+                                              headers=alice_headers, json={"reason": "user_stop"})
+                self.assertEqual(unavailable.status_code, 503)
+                self.assertNotIn("private storage detail", unavailable.text)
+                self.assertEqual(manager.active_count, 1)
+
+                frame_id = str(uuid4())
+                ws.send_json({
+                    "type": "sensor.frame", "protocol_version": "2.0", "session_id": session_id,
+                    "connection_id": ready["connection_id"], "seq": 1, "frame_id": frame_id,
+                    "captured_elapsed_ms": 1000.0, "width": 2, "height": 2,
+                    "image_jpeg_b64": base64.b64encode(b"test-frame").decode("ascii"),
+                })
+                self.assertEqual(ws.receive_json()["type"], "frame.accepted")
+                result = ServerMessage.model_validate(ws.receive_json()).root
+                self.assertEqual(str(result.frame_id), frame_id)
+
+                ws.send_json({
+                    "type": "session.stop", "protocol_version": "2.0", "session_id": session_id,
+                    "connection_id": ready["connection_id"], "seq": 2, "reason": "user_stop",
+                })
+                self.assertEqual(ws.receive_json()["type"], "session.stopped")
+            ended = client.get(f"/api/v2/sessions/{session_id}", headers=alice_headers).json()
+            self.assertEqual(ended["summary"]["frames_processed"], 1)
+            self.assertEqual(ended["end_reason"], "user_stop")
+
+    def test_owner_can_stop_active_runtime_and_retry(self) -> None:
+        """提前校验不能破坏合法停止，重复请求仍应返回同一个终态。"""
+        manager = SessionManager(FakeVisionPipeline, SystemClock())
+        app = create_app(database=self.database, verifier=self.tokens.verifier, session_manager=manager)
+        with TestClient(app) as client:
+            headers = self._headers("alice")
+            device_id = self._register_device("alice")
+            session_id = client.post("/api/v2/sessions", headers=headers, json={
+                "device_id": device_id, "protocol_version": "2.0",
+            }).json()["session_id"]
+            with client.websocket_connect(f"/api/v2/sessions/{session_id}/stream", headers=headers) as ws:
+                ws.receive_json()
+                first = client.post(f"/api/v2/sessions/{session_id}/stop", headers=headers,
+                                    json={"reason": "user_stop"})
+                self.assertEqual(first.status_code, 200)
+                self.assertEqual(first.json()["state"], "ended")
+                self.assertEqual(manager.active_count, 0)
+                repeated = client.post(f"/api/v2/sessions/{session_id}/stop", headers=headers,
+                                       json={"reason": "user_stop"})
+                self.assertEqual(repeated.json(), first.json())
 
     def test_settings_revision_conflict_and_restart_persistence(self) -> None:
         headers = self._headers("alice")

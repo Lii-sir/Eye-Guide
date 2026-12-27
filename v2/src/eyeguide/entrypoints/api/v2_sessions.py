@@ -121,6 +121,14 @@ def build_v2_session_router(
     router = APIRouter()
     active_runtimes: dict[UUID, tuple[UUID, SessionRuntime]] = {}
 
+    def _require_owned_session(user_id: UUID, session_id: UUID) -> AssistSessionRecord:
+        """在接触运行时前验证归属；不存在和属于他人的会话统一视为未找到。"""
+        with database.transaction() as repository:
+            record = repository.get_assist_session(user_id, session_id)
+        if record is None:
+            raise IdentityError("NOT_FOUND", "未找到会话")
+        return record
+
     def _finish_persisted(
         user_id: UUID,
         session_id: UUID,
@@ -170,10 +178,7 @@ def build_v2_session_router(
         identity: VerifiedIdentity = Depends(current_identity),
     ) -> SessionView:
         user = identity_service.current_user(identity)
-        with database.transaction() as repository:
-            record = repository.get_assist_session(user.user_id, session_id)
-        if record is None:
-            raise IdentityError("NOT_FOUND", "未找到会话")
+        record = _require_owned_session(user.user_id, session_id)
         return _to_session_view(record)
 
     @router.post("/api/v2/sessions/{session_id}/stop", response_model=SessionView)
@@ -182,7 +187,9 @@ def build_v2_session_router(
         body: StopSession,
         identity: VerifiedIdentity = Depends(current_identity),
     ) -> SessionView:
-        user = identity_service.current_user(identity)
+        user = await asyncio.to_thread(identity_service.current_user, identity)
+        # 归属校验和数据读取失败都必须发生在 stop 之前；仅在写回时校验已经太迟。
+        await asyncio.to_thread(_require_owned_session, user.user_id, session_id)
         active = active_runtimes.get(session_id)
         runtime = active[1] if active is not None else None
         if runtime is not None:
