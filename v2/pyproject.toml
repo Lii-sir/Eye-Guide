@@ -33,6 +33,20 @@ vision = [
     "polars==1.40.1",
     "ultralytics-thop==2.0.19",
 ]
+# PaddleSeg 使用配置指定的本地源码，不自动克隆；本轮只读借用 V1 环境验证。
+blind-road = [
+    "paddlepaddle==3.2.2",
+    "numpy==2.2.6",
+    "opencv-python==4.13.0.92",
+    "pyyaml>=6.0.3,<7",
+    "scipy==1.15.3",
+    "scikit-learn==1.7.2",
+    "scikit-image==0.25.2",
+    "prettytable==3.17.0",
+    "visualdl==2.5.3",
+    "protobuf==6.33.4",
+    "tqdm==4.67.3",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]

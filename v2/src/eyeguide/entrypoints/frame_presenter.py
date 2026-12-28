@@ -18,7 +18,8 @@ def frame_result_message(output: FrameOutput, session_id: UUID, connection_id: U
         server_processing_ms=output.infer_delay_ms,
         hazard_level=result.hazard_level if valid else "unknown",  # type: ignore[arg-type]
         detections=[Detection.model_validate(asdict(item)) for item in result.detections[:100]] if valid else [],
-        blind_road=(BlindRoad.model_validate(asdict(result.blind_road)) if valid else
+        blind_road=(BlindRoad(status=result.blind_road.status, direction=result.blind_road.direction,
+                             blocked=result.blind_road.blocked) if valid else
                     BlindRoad(status="unavailable", direction="unknown", blocked=None)),
         speech=SpeechDirective.model_validate(asdict(result.speech)) if valid and result.speech is not None else None,
     )

@@ -38,12 +38,25 @@ class DetectedObject:
 
 
 @dataclass(frozen=True, slots=True)
+class SegmentationMask:
+    """仅供离线诊断的正向帧坐标掩码，不扩展实时网络合约。"""
+
+    png: bytes
+    width: int
+    height: int
+    roi_top: int
+    area_ratio: float
+    foreground_confidence: float
+
+
+@dataclass(frozen=True, slots=True)
 class BlindRoadAssessment:
     """盲道分割状态：未检测到或不可用时方向必须为 unknown、占用为 None。"""
 
     status: str = "unavailable"
     direction: str = "unknown"
     blocked: bool | None = None
+    mask: SegmentationMask | None = None
 
 
 @dataclass(frozen=True, slots=True)

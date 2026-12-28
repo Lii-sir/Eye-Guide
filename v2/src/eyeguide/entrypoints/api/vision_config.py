@@ -6,6 +6,7 @@ import os
 
 from eyeguide.adapters.fake import FakeVisionPipeline
 from eyeguide.adapters.vision_pipeline import CompositeVisionPipeline, YoloObstacleDetector
+from eyeguide.adapters.paddle_blind_road import BlindRoadConfig, PaddleBlindRoadSegmenter
 
 
 @dataclass(frozen=True)
@@ -16,12 +17,17 @@ class VisionConfig:
     version: str = "unversioned"
     confidence: float = 0.45
     image_size: int = 320
+    blind_road: BlindRoadConfig | None = None
 
     def __post_init__(self):
-        if self.backend not in ("fake", "process-fake", "yolo"):
-            raise ValueError("感知后端必须为 fake、process-fake 或 yolo")
+        if self.backend not in ("fake", "process-fake", "yolo", "blind-road"):
+            raise ValueError("感知后端必须为 fake、process-fake、yolo 或 blind-road")
         if self.backend == "yolo" and not self.weights:
             raise ValueError("yolo 模式必须显式配置本地权重路径，不回退 Fake")
+        if self.backend == "blind-road" and self.blind_road is None:
+            raise ValueError("blind-road 模式必须显式配置分割模型")
+        if self.blind_road is not None and self.backend in ("fake", "process-fake"):
+            raise ValueError("Fake 模式不能混入真实分割模型，请明确选择真实后端")
         valid_device = self.device in ("cpu", "mps") or (
             self.device.startswith("cuda:") and self.device[5:].isdigit())
         if (not valid_device or not math.isfinite(self.confidence) or not 0 < self.confidence <= 1
@@ -30,19 +36,34 @@ class VisionConfig:
 
     @classmethod
     def from_environment(cls):
+        enabled = os.environ.get("EYEGUIDE_BLIND_ROAD_ENABLED", "false").lower()
+        if enabled not in ("true", "false"):
+            raise ValueError("EYEGUIDE_BLIND_ROAD_ENABLED 必须为 true 或 false")
+        blind_road = None
+        if enabled == "true":
+            blind_road = BlindRoadConfig(
+                weights=os.environ.get("EYEGUIDE_BLIND_ROAD_WEIGHTS", ""),
+                config=os.environ.get("EYEGUIDE_BLIND_ROAD_CONFIG", ""),
+                source_root=os.environ.get("EYEGUIDE_PADDLESEG_ROOT", ""),
+                device=os.environ.get("EYEGUIDE_BLIND_ROAD_DEVICE", "cpu"),
+                version=os.environ.get("EYEGUIDE_BLIND_ROAD_VERSION", "unversioned"),
+                roi_top_ratio=float(os.environ.get("EYEGUIDE_BLIND_ROAD_ROI_TOP", ".42")),
+                min_confidence=float(os.environ.get("EYEGUIDE_BLIND_ROAD_MIN_CONFIDENCE", ".8")),
+                min_area_ratio=float(os.environ.get("EYEGUIDE_BLIND_ROAD_MIN_AREA_RATIO", ".015")),
+            )
         return cls(os.environ.get("EYEGUIDE_VISION_BACKEND", "fake"),
                    os.environ.get("EYEGUIDE_YOLO_WEIGHTS", ""),
                    os.environ.get("EYEGUIDE_MODEL_DEVICE", "cpu"),
                    os.environ.get("EYEGUIDE_MODEL_VERSION", "unversioned"),
                    float(os.environ.get("EYEGUIDE_MODEL_CONFIDENCE", "0.45")),
-                   int(os.environ.get("EYEGUIDE_MODEL_IMAGE_SIZE", "320")))
+                   int(os.environ.get("EYEGUIDE_MODEL_IMAGE_SIZE", "320")), blind_road)
 
 
 def build_worker_pipeline(config: VisionConfig):
     """模块顶层工厂可被 Windows spawn 序列化；每个子进程只调用一次。"""
     if config.backend == "process-fake":
         return FakeVisionPipeline()
-    return CompositeVisionPipeline(obstacle_detector=YoloObstacleDetector(
-        config.weights, version=config.version, device=config.device,
-        confidence_threshold=config.confidence, imgsz=config.image_size,
-    ), max_concurrency=1)
+    obstacle = YoloObstacleDetector(config.weights, version=config.version, device=config.device,
+        confidence_threshold=config.confidence, imgsz=config.image_size) if config.backend == "yolo" else None
+    blind_road = PaddleBlindRoadSegmenter(config.blind_road) if config.blind_road is not None else None
+    return CompositeVisionPipeline(obstacle_detector=obstacle, blind_road_segmenter=blind_road, max_concurrency=1)
