@@ -246,6 +246,9 @@ class AssistSessionController(
                 "AUTH_REQUIRED", "AUTH_EXPIRED", "FORBIDDEN", "DEVICE_REVOKED" ->
                     fail(token, "登录或设备授权已失效，请检查配置后重试")
                 "SESSION_CLOSED", "CONNECTION_CONFLICT", "INTERNAL_ERROR" -> reconnect(token, owner, "服务会话已中断，正在重新连接")
+                "MODEL_UNAVAILABLE" -> if (message.error.retryable)
+                    reconnect(token, owner, "感知服务暂不可用，等待模型恢复；恢复前不提供实时提醒")
+                    else fail(token, "感知服务恢复失败，请停止使用并联系维护者检查后重试")
                 else -> _state.update { it.copy(lastErrorMessage = "${message.error.code}: ${message.error.message}") }
             }
         } }

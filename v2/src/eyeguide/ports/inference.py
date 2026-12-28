@@ -10,6 +10,7 @@ class InferenceStopped(Exception):
 
 
 class FrameInference(Protocol):
+    generation: int  # 每次替换执行实例递增，存续连接不得静默继承新一代工作器。
     @property
     def is_ready(self) -> bool: ...
     def request_recovery(self) -> None: ...

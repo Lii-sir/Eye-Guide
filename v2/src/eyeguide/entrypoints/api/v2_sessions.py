@@ -428,6 +428,8 @@ def build_v2_session_router(
         websocket: WebSocket, session_id: UUID, token: str, identity: VerifiedIdentity,
         user: User, record: AssistSessionRecord, connection_id: UUID,
     ) -> None:
+        worker = session_manager.inference_worker
+        worker_generation = worker.generation if worker is not None else None
         await asyncio.wait_for(websocket.accept(), policy.send_timeout_seconds)
         websocket.state.diagnostics_connected = True
         diagnostics.inc("connections_opened")
@@ -520,6 +522,10 @@ def build_v2_session_router(
             device = identity_service.check_connected_device(verified, record.device_id)
             if device.user_id != user.user_id:
                 raise IdentityError("FORBIDDEN", "连接归属已失效")
+            if worker is not None and (not worker.is_ready or worker.generation != worker_generation):
+                # 工作器即使已快速恢复，旧连接也不能继承新代次；先通知并结束，再建立新会话。
+                raise IdentityError("MODEL_UNAVAILABLE", "感知工作器中断或已更换，请等待模型就绪后重新开始辅助",
+                    retryable=worker.detail in ("ready", "loading", "warming", "runtime_unavailable"))
 
         lease = ConnectionLease(clock, limits.idle_timeout_ms, identity.expires_at, validate_connection, policy)
         admission = MessageAdmission(clock, limits.upload_fps_limit)

@@ -6,6 +6,7 @@ import multiprocessing
 import os
 from pathlib import Path
 import tempfile
+import threading
 import time
 import unittest
 from uuid import uuid4
@@ -268,6 +269,48 @@ class ProcessWorkerTests(unittest.IsolatedAsyncioTestCase):
 
 
 class WorkerApiTests(unittest.TestCase):
+    def test_idle_worker_exit_notifies_stream_without_waiting_for_a_frame(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            database = IdentityDatabase("sqlite:///"+(root/"api.db").as_posix())
+            tokens = TokenFixture(); migrate(database)
+            worker = ProcessVisionWorker(ControlledFactory(directory), WorkerPolicy(start_timeout=8, restart_delay=.1, max_restarts=1))
+            manager = SessionManager(None, SystemClock(), inference_worker=worker)
+            try:
+                with tokens.mock_jwks(), TestClient(create_app(database, tokens.verifier, session_manager=manager)) as client:
+                    headers = {"Authorization": "Bearer "+tokens.token()}
+                    device = client.post("/api/v2/devices", headers=headers, json={"installation_id": str(uuid4()),
+                        "label": "controlled", "app_version": "test"}).json()["device_id"]
+                    session = client.post("/api/v2/assist-sessions", headers={**headers, "Idempotency-Key": str(uuid4())},
+                        json={"device_id": device, "protocol_version": "2.0"}).json()["session_id"]
+                    with client.websocket_connect(f"/api/v2/assist-sessions/{session}/stream", headers=headers) as ws:
+                        ready = ws.receive_json()
+                        self.assertEqual(ready["type"], "session.ready")
+                        worker._process.terminate()  # 仅终止本测试直接创建的工作器句柄。
+                        worker._process.join(2)
+                        timer = threading.Timer(3, lambda: ws.send_json({"type": "ping", "protocol_version": "2.0",
+                            "session_id": session, "connection_id": ready["connection_id"], "seq": 1, "nonce": str(uuid4())}))
+                        timer.start()
+                        try:
+                            message = ws.receive_json()
+                            self.assertEqual(message["type"], "error")
+                            self.assertEqual(message["error"]["code"], "MODEL_UNAVAILABLE")
+                        finally:
+                            timer.cancel(); timer.join()
+                    deadline = time.monotonic()+8
+                    while time.monotonic() < deadline and client.get("/readyz").status_code != 200:
+                        time.sleep(.05)
+                    self.assertEqual(client.get("/readyz").status_code, 200)
+                    self.assertEqual(worker.restarts, 1)
+                    worker._process.terminate(); worker._process.join(2)
+                    deadline = time.monotonic()+3
+                    while time.monotonic() < deadline and worker.detail != "restart_exhausted":
+                        time.sleep(.02)
+                    self.assertEqual(worker.detail, "restart_exhausted")
+                    self.assertIsNone(worker.pid)
+            finally:
+                database.close()
+
     def test_missing_real_weights_are_reported_unavailable_over_existing_protocol(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

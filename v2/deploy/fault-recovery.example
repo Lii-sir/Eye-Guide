@@ -1,0 +1,46 @@
+# P4故障恢复复现和运维说明；仅本机隔离演练，不用于生产数据库/已有运行目录。
+# 启动项目自己的HTTPS/WSS服务、签名测试身份与真实三模型；固定500ms有效期。
+# 私有父子进程IPC只控制本次创建的进程句柄，没有远程故障HTTP接口。
+# 模型实际推理完成后，受控门可暂停结果交付；这不是实际GPU驱动崩溃。
+# 要求已有兼容V2服务/AI环境（包含test HTTP客户端与既有AI依赖中的psutil），不自动安装。
+#
+# 仓库根目录，输出必须为v2/.local下的新目录；只读现有批准的模型和一张本地图片：
+# .\v2\.venv-service\Scripts\python.exe -B v2/scripts/verify_fault_recovery.py --output-dir v2/.local/fault-recovery/NEW
+# --scenario worker / service 可单独复查，不做长测。
+# --device cuda:0（默认）、--ai-python 已有兼容解释器、--source 已批准本地图片。
+#
+# worker流程：
+# 1. 加载/预热就绪后，真实推理一帧，在结果门内终止本工具直接拥有的工作器。
+# 2. 当前连接收到MODEL_UNAVAILABLE并结束；/readyz为503，不交付旧帧。
+# 3. 确认旧进程退出后有界重启、加载/预热，ready后建立新会话并处理正常帧。
+# 4. 再次退出耗尽唯一演练预算，保持restart_exhausted/503、PID为空、不无限加载。
+# service流程：
+# 1. 独立SQLite中真实建立active和stopping会话，强制退出自己的服务进程，跳过lifespan。
+# 2. 子工作器观察父进程系统句柄后自行退出，不能残留挂起推理进程。
+# 3. 新服务实例复用本次临时库，使用数据库时间，在旧租约过期后将旧会话改为
+#    interrupted/process_restart；已提交摘要保持，新会话可正常处理，旧结果不继承。
+# 4. 正常结束后会话、连接、推理/图像及收尾占用归零；所有本工具进程确认退出。
+#
+# 仅子进程演练覆盖配置：租约6s/续租1s、检查.2s、恢复预算1、深度长边518；
+# worker硬期限5s，service受控挂起测试硬期限30s。生产默认租约30s/续租5s不变；
+# 两种流程TTL始终500ms。报告client_age_ms从样本编码完成后开始，不是手机采集时延。
+# 本工具生成的证书/令牌/SQLite/报告只在忽略目录；不复制到生产，不提交。
+# 通过条件：最终passed、每项clean、shutdown正常退出码0且forced_owned_worker_cleanup=0。
+# 仅ready或worker_recovered不能代表整轮通过；失败保留原始报告，修复后只复查相关项。
+#
+# 运行配置（生产/本地示例均支持）：
+# EYEGUIDE_WORKER_CHECK_INTERVAL_SECONDS=1   # 无新帧也发现退出，必须为有限正数。
+# EYEGUIDE_WORKER_MAX_RESTARTS=2            # API整个生命周期的替换预算，正常帧不重置。
+# EYEGUIDE_WORKER_RESTART_DELAY_SECONDS=1
+# EYEGUIDE_MODEL_START_TIMEOUT_SECONDS=120  # 明确选择足够的加载/预热上限，不代表更改TTL。
+# EYEGUIDE_INFERENCE_TIMEOUT_SECONDS=5
+# 预算/启动失败时保持不可用；修复模型、设备、依赖或内存配置后显式重启服务。
+#
+# 故障判断：
+# /healthz只说明API活着；等/readyz=200再开始辅助。
+# 本地diagnose_service.py --snapshot-file 私有runtime-diagnostics.json可读worker.state、
+# generation/restarts/restart_budget，以及errors_by_reason、connection_claims/in_flight等。
+# 旧连接在工作器不可用或generation改变后结束，不静默继承新模型实例。
+# Android停止该次采集/心跳/旧语音，沿用原有1/2/4秒最多3次重连；仍失败须手动重新开始。
+# 非重试型MODEL_UNAVAILABLE明确显示需维护者检查；本轮Android平台代码未编译/真机验收。
+# 不放宽TLS、身份、资源配额或TTL来恢复；服务重启后未提交的运行中计数不保证持久化。

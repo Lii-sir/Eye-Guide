@@ -7,7 +7,9 @@ from dataclasses import dataclass
 import logging
 import math
 import multiprocessing
+from multiprocessing.connection import wait as wait_handles
 import os
+import threading
 import time
 from uuid import uuid4
 
@@ -28,9 +30,10 @@ class WorkerPolicy:
     max_sessions: int = 2
     max_frame_bytes: int = 1_500_000
     shutdown_timeout: float = 2.0
+    check_interval: float = 1.0
 
     def __post_init__(self):
-        for value in (self.start_timeout, self.inference_timeout, self.restart_delay, self.shutdown_timeout):
+        for value in (self.start_timeout, self.inference_timeout, self.restart_delay, self.shutdown_timeout, self.check_interval):
             if not math.isfinite(value) or value <= 0:
                 raise ValueError("工作器期限和重启间隔必须为有限正数")
         if self.max_restarts < 0 or self.max_sessions <= 0 or self.max_frame_bytes <= 0:
@@ -42,12 +45,23 @@ class WorkerPolicy:
                    inference_timeout=float(os.environ.get("EYEGUIDE_INFERENCE_TIMEOUT_SECONDS", "5")),
                    restart_delay=float(os.environ.get("EYEGUIDE_WORKER_RESTART_DELAY_SECONDS", "1")),
                    max_restarts=int(os.environ.get("EYEGUIDE_WORKER_MAX_RESTARTS", "2")),
-                   max_sessions=max_sessions, max_frame_bytes=max_frame_bytes)
+                   max_sessions=max_sessions, max_frame_bytes=max_frame_bytes,
+                   check_interval=float(os.environ.get("EYEGUIDE_WORKER_CHECK_INTERVAL_SECONDS", "1")))
+
+
+def _exit_with_parent(sentinel):
+    # 等待启动者的系统句柄，不按PID猜测或轮询其他进程。父进程异常退出时只结束自己。
+    wait_handles([sentinel])
+    os._exit(74)
 
 
 def _worker_main(connection, factory, backend):
     """spawn 子进程中加载模型；不读取数据库、WebSocket、令牌或用户偏好。"""
     pipeline = None
+    parent = multiprocessing.parent_process()
+    if parent is not None:
+        threading.Thread(target=_exit_with_parent, args=(parent.sentinel,), daemon=True,
+                         name="inference-parent-watch").start()
     try:
         started = time.perf_counter()
         pipeline = factory()
@@ -107,9 +121,11 @@ class ProcessVisionWorker:
         self.backend = backend
         self.detail = "not_started"
         self.restarts = 0
+        self.generation = 0
         self.startup_timings = {}
         self.diagnostics = None
         self._recovery_task = None
+        self._monitor_task = None
         self._factory = factory
         self._process = None
         self._connection = None
@@ -138,15 +154,11 @@ class ProcessVisionWorker:
         if not alive and self.detail == "ready" and not self._closed:
             self.detail = "runtime_unavailable"
             self._caps = dict(CAPABILITIES)
+            self._report_failure("MODEL_UNAVAILABLE")
         return not self._closed and not self._disabled and self.detail == "ready" and alive
 
     def request_recovery(self):
         if self._closed or self._disabled or self.detail != "runtime_unavailable":
-            return
-        if self.restarts >= self.policy.max_restarts:
-            self.detail = "restart_exhausted"
-            self._disabled = True
-            self._report_failure("WORKER_RESTART_EXHAUSTED")
             return
         if self._recovery_task is not None and not self._recovery_task.done():
             return
@@ -161,6 +173,10 @@ class ProcessVisionWorker:
                         return
                     await self._retire()
                 if self.restarts >= self.policy.max_restarts:
+                    # 即使预算耗尽，也先回收已退出进程和IPC句柄，再进入不可用终态。
+                    self.detail = "restart_exhausted"
+                    self._disabled = True
+                    self._report_failure("WORKER_RESTART_EXHAUSTED")
                     return
                 self.restarts += 1
                 try:
@@ -173,13 +189,20 @@ class ProcessVisionWorker:
                     self._report_failure("WORKER_RECOVERY_FAILED")
         self._recovery_task = asyncio.create_task(recover(), name="inference-recovery")
 
+    async def _monitor(self):
+        # 没有新帧/新连接也观察退出并恢复；复用同一RPC锁和既有整生命周期重启预算。
+        while not self._closed:
+            await asyncio.sleep(self.policy.check_interval)
+            if not self.is_ready:
+                self.request_recovery()
+
     def capabilities_snapshot(self):
         return dict(self._caps)
 
     def diagnostic_snapshot(self):
         return {"ready": self.is_ready, "state": self.detail, "backend": self.backend,
                 "execution_mode": self.startup_timings.get("execution_mode", "not_loaded"),
-                "restarts": self.restarts, "restart_budget": self.policy.max_restarts,
+                "restarts": self.restarts, "restart_budget": self.policy.max_restarts, "generation": self.generation,
                 "in_flight": int(self._busy), "waiting_sessions": max(0, len(self._tickets) - int(self._busy)),
                 "capabilities": self.capabilities_snapshot()}
 
@@ -294,6 +317,7 @@ class ProcessVisionWorker:
             raise
         child.close()
         self._process, self._connection = process, parent
+        self.generation += 1
         deadline = asyncio.get_running_loop().time() + self.policy.start_timeout
         while True:
             remaining = deadline - asyncio.get_running_loop().time()
@@ -335,6 +359,8 @@ class ProcessVisionWorker:
                 self._report_failure("WORKER_START_TIMEOUT" if timed_out else "WORKER_START_FAILED")
                 await self._retire()
                 logger.warning("推理工作器启动失败：%s", type(error).__name__)
+            if not self._disabled and self._monitor_task is None:
+                self._monitor_task = asyncio.create_task(self._monitor(), name="inference-health-watch")
 
     def _unavailable(self):
         return VisionResult("unknown", "实时感知不可用", status="unavailable",
@@ -395,6 +421,9 @@ class ProcessVisionWorker:
 
     async def close(self):
         self._closed = True
+        if self._monitor_task is not None:
+            self._monitor_task.cancel()
+            await asyncio.gather(self._monitor_task, return_exceptions=True)
         if self._recovery_task is not None:
             self._recovery_task.cancel()
             await asyncio.gather(self._recovery_task, return_exceptions=True)
