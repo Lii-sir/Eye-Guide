@@ -67,7 +67,7 @@ class LocalDepthAnythingEstimator:
                 raise ValueError("unsupported_depth_preprocessing")
             if pre.get("image_mean") != [.485, .456, .406] or pre.get("image_std") != [.229, .224, .225]:
                 raise ValueError("unsupported_depth_normalization")
-            cache = Path(__file__).resolve().parents[3] / ".local" / "depth-anything"
+            cache = Path(os.environ.get("EYEGUIDE_CACHE_DIR", Path(__file__).resolve().parents[3] / ".local")) / "depth-anything"
             cache.mkdir(parents=True, exist_ok=True)
             os.environ["HF_HOME"] = str(cache)
             os.environ["HF_HUB_OFFLINE"] = "1"

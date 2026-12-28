@@ -62,7 +62,7 @@ def service_environment(directory: Path, *, ai_python: Path, device="cpu", ttl_m
                            if depth_max_input_edge is None else depth_max_input_edge),
         fusion=replace(FusionConfig.from_environment(), enabled=True), warmup=True,
         warmup_shapes=warmup_shapes_from_environment())
-    local = PROJECT / ".local" / "real-demo-cache"
+    local = Path(os.environ.get("EYEGUIDE_CACHE_DIR", PROJECT / ".local" / "real-demo-cache"))
     for name in ("ultralytics", "matplotlib", "torch", "cuda"):
         (local / name).mkdir(parents=True, exist_ok=True)
     for key, value in {"YOLO_CONFIG_DIR": str(local / "ultralytics"), "MPLCONFIGDIR": str(local / "matplotlib"),

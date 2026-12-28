@@ -72,7 +72,7 @@ class PaddleBlindRoadSegmenter:
         try:
             # 本地源码只读；运行缓存归 V2，且不允许当前进程生成 V1 .pyc。
             sys.dont_write_bytecode = True
-            cache = Path(__file__).resolve().parents[3] / ".local" / "paddle"
+            cache = Path(os.environ.get("EYEGUIDE_CACHE_DIR", Path(__file__).resolve().parents[3] / ".local")) / "paddle"
             cache.mkdir(parents=True, exist_ok=True)
             os.environ["PADDLE_HOME"] = str(cache)
             os.environ["SEG_HOME"] = str(cache / "paddleseg")

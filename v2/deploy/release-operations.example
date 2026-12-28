@@ -1,0 +1,37 @@
+# 从仓库根目录操作；完整说明在本地 docs/p4-deployment-backup.md。
+# 依赖：项目独立 Python3.10/3.11；uv sync --locked（安装只在显式选定的项目环境）。
+# 真实三模型按锁启用 --extra vision --extra blind-road --extra depth，并提供兼容Torch/Paddle设备环境。
+# 本轮没有安装依赖/SDK/数据库。V1只读，不作为生产自动依赖。
+# 预检与启动（必须显式 profile；生产配置在仓库外）：
+# python -B v2/scripts/run_service.py --profile local-fake --config v2/deploy/local-service.env.example --check
+# python -B v2/scripts/run_service.py --profile local-fake --config v2/deploy/local-service.env.example
+# python -B v2/scripts/run_service.py --profile production --config /etc/eyeguide/service.env --check
+# python -B v2/scripts/run_service.py --profile production --config /etc/eyeguide/service.env
+# --offline 仅列静态检查，ready_to_launch=false；不允许据此启动生产。
+# 生产迁移独立执行：先停服务/备份，再向维护者选定的目标导入 EYEGUIDE_DATABASE_URL，
+# 用该版本环境执行 python -m alembic -c v2/alembic.ini upgrade head；启动器不会自动迁移。
+# 停止：Ctrl+C/SIGTERM，由 Uvicorn 执行收尾；核对快照停止、连接/资源归零及摘要完成。
+# 备份（命令中不放连接串/密码；同一 --config 可供维护脚本读取）：
+# python -B v2/scripts/database_admin.py --config /etc/eyeguide/service.env backup --output /private/backups/eyeguide-NEW
+# python -B v2/scripts/database_admin.py inspect --backup-dir /private/backups/eyeguide-NEW
+# SQLite：EYEGUIDE_DATABASE_URL 可指向 sqlite+pysqlite:///绝对路径；本机联调文件为 RUN_DIR/demo.sqlite3。
+# python -B v2/scripts/database_admin.py restore --backup-dir /private/backups/eyeguide-NEW --target-sqlite /private/restore/NEW.sqlite
+# PostgreSQL：先提供同主版本 pg_dump/pg_restore（可用 --pg-bin 指定现有目录），并由维护者
+# 设置 EYEGUIDE_RESTORE_ADMIN_URL 指向维护库；不在命令行或仓库中写密码。
+# python -B v2/scripts/database_admin.py restore --backup-dir /private/backups/eyeguide-NEW --new-database eyeguide_restore_trial
+# 恢复只创建新文件/新库；若目标存在、文件坏或迁移版本不符则拒绝。不提供覆盖/强制/自动切换。
+# PostgreSQL 不恢复角色/ACL/所有权；需另查服务账号对新库的最小权限，不能直接换生产 URL。
+# 源备份包含活动租约时，不恢复摄像头/Socket；停旧服务并等源租约失效，现有启动恢复机制处理遗留会话。
+# 校验 includes format/app/code/lock/migration版本、载荷SHA256、表计数/记录摘要；SQLite还做完整性/外键检查。
+# 备份和恢复目标都含私有身份/会话数据，仅可信维护者可读；不含独立模型/TLS私钥/服务器角色。
+# Windows继承目录ACL，POSIX新备份目录0700/恢复文件0600；维护者核对实际权限，勿放静态目录/提交Git。
+# 版本回退：
+# 1 停旧服务并确认实际收尾；保留当前库/配置/发布版本，做一份新的完整备份。
+# 2 在独立发布目录检出已知提交（如43b4800），安装该版本锁定依赖；不改当前分支/历史，不强推。
+# 3 检查旧代码SCHEMA_REVISION；用兼容维护工具 inspect --expected-revision 该版本。
+#   43b4800等旧提交还没有本轮统一脚本，须用其原始Uvicorn factory入口与配置，不能假设有新入口。
+#   当前工具可检查本地已知的历史迁移，但仍须在旧代码候选环境验收；核对旧版缓存写入约定。
+# 4 不同迁移版本时用升级前备份独立恢复，验证记录/服务账号权限；禁止原库自动downgrade。
+# 5 切换配置/数据库必须由维护者明确批准，评估升级后新增数据；本工具不执行这一步。
+# 6 启动选定版本，检查healthz/readyz、已鉴权会话及诊断；失败时停候选服务，恢复原发布/配置，原库仍保留。
+# SQLite已本机实测；PostgreSQL、真实生产TLS/IdP、Android和线上回退未实测，不以本地结果代替。
