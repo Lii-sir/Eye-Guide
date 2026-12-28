@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 import importlib.util
+from dataclasses import replace
 import ipaddress
 import json
 import os
@@ -177,7 +178,7 @@ def preflight(profile, *, check_connections=True):
         check("compatible_ai_environment", lambda: attach_ai_environment(ai), "使用兼容 ABI 的 V2/.venv-service；只读附加 V1 AI 包")
         from eyeguide.adapters.depth_anything import DepthConfig
         from eyeguide.adapters.paddle_blind_road import BlindRoadConfig
-        from eyeguide.entrypoints.api.vision_config import VisionConfig, warmup_shapes_from_environment
+        from eyeguide.entrypoints.api.vision_config import VisionConfig, warmup_shapes_from_environment, parallel_auxiliary_from_environment
         legacy = PROJECT.parent / "v1"
         vision = VisionConfig("yolo", str(legacy / "weights/yolo26n.pt"), os.environ.get("EYEGUIDE_MODEL_DEVICE", "cpu"),
             blind_road=BlindRoadConfig(str(legacy / "models/blind_road_pp_mobileseg_tiny/model.pdparams"),
@@ -185,6 +186,7 @@ def preflight(profile, *, check_connections=True):
             depth=DepthConfig(str(legacy / "models/depth-anything-v2"), device=os.environ.get("EYEGUIDE_MODEL_DEVICE", "cpu"),
                               max_input_edge=int(os.environ.get("EYEGUIDE_DEPTH_MAX_INPUT_EDGE", "0"))),
             warmup=True, warmup_shapes=warmup_shapes_from_environment())
+        vision = replace(vision, parallel_auxiliary=parallel_auxiliary_from_environment(vision.blind_road, vision.depth))
     if vision and vision.backend not in ("fake", "process-fake"):
         assets, modules = [], ["numpy"]
         if vision.backend == "yolo":

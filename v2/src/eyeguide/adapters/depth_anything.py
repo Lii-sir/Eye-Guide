@@ -45,6 +45,11 @@ class LocalDepthAnythingEstimator:
     def model_info(self):
         return self._info
 
+    @property
+    def supports_background_inference(self):
+        # 本适配器在每次调用内进入inference_mode、显式选择设备并同步回CPU。
+        return self.config.device.startswith("cuda:")
+
     def _load(self):
         root = Path(self.config.model_dir)
         if not all((root / name).is_file() for name in ("config.json", "preprocessor_config.json", "model.safetensors")):

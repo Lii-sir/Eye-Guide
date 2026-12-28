@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from concurrent.futures import ThreadPoolExecutor
 import time
 from pathlib import Path
 import threading
@@ -11,7 +12,7 @@ from typing import Protocol
 
 from eyeguide.domain.risk_policy import direction_from_bbox
 from eyeguide.domain.session import BlindRoadAssessment, DepthAssessment, DetectedObject, VisionResult
-from eyeguide.runtime.inference_timing import capture, mark
+from eyeguide.runtime.inference_timing import capture, mark, merge, note
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,7 +49,7 @@ class BlindRoadSegmenter(Protocol):
 
 
 class CompositeVisionPipeline:
-    """无状态多模型组合执行器：可被多会话共享，通过有界信号量限制并发推理配额。"""
+    """共享模型、有界并发的组合执行器；不保存跨帧证据。"""
 
     def __init__(
         self,
@@ -60,6 +61,7 @@ class CompositeVisionPipeline:
         acquire_timeout_s: float = 0.25,
         collect_evidence: bool = False,
         warmup_shapes: tuple = (),
+        parallel_auxiliary: bool = False,
     ) -> None:
         self._obstacle = obstacle_detector
         self._depth = depth_estimator
@@ -68,6 +70,30 @@ class CompositeVisionPipeline:
         self._acquire_timeout_s = acquire_timeout_s
         self._collect_evidence = collect_evidence
         self._warmup_shapes = warmup_shapes
+        self.execution_mode = "serial"
+        self._executor = None
+        self._closed = False
+        if parallel_auxiliary:
+            if (max_concurrency != 1 or depth_estimator is None or blind_road_segmenter is None
+                    or depth_estimator is blind_road_segmenter
+                    or not getattr(depth_estimator, "supports_background_inference", False)):
+                raise ValueError("同帧并行需要单帧执行、独立盲道模型及支持后台推理的深度适配器")
+            # 不额外排帧：同一RPC内只有一个深度任务，盲道仍在原主线程运行。
+            self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="frame-depth")
+            self.execution_mode = "same_frame_cpu_gpu_parallel"
+
+    def close(self):
+        self._closed = True
+        if self._executor is not None:
+            self._executor.shutdown(wait=True, cancel_futures=True)
+            self._executor = None
+
+    def _depth_in_background(self, image_bytes, detections):
+        with capture() as timings:
+            started = time.perf_counter()
+            result = self._depth.estimate(image_bytes, detections)
+            mark("depth_total_ms", started)
+            return result, dict(timings)
 
     def warmup(self):
         if not self._warmup_shapes:
@@ -112,6 +138,8 @@ class CompositeVisionPipeline:
         ) if model is not None}
 
     def analyze(self, image_bytes: bytes) -> VisionResult:
+        if self._closed:
+            raise RuntimeError("推理管道已关闭")
         started = time.perf_counter()
         with capture() as timings:
             result = self._analyze(image_bytes)
@@ -163,7 +191,13 @@ class CompositeVisionPipeline:
                     runtime_caps["obstacles"] = False
 
             depth = DepthAssessment() if self._depth is not None else None
-            if self._depth is not None and runtime_caps["depth"]:
+            depth_future = None
+            auxiliary_started = time.perf_counter()
+            if self._executor is not None and runtime_caps["depth"] and runtime_caps["blind_road"]:
+                depth_future = self._executor.submit(self._depth_in_background, image_bytes, tuple(detections))
+            note("auxiliary_parallel", int(depth_future is not None))
+            if depth_future is None and self._depth is not None and runtime_caps["depth"]:
+                started = time.perf_counter()
                 try:
                     if hasattr(self._depth, "estimate"):
                         depth = self._depth.estimate(image_bytes, detections)
@@ -172,6 +206,8 @@ class CompositeVisionPipeline:
                         detections = self._depth.estimate_distances(image_bytes, detections)
                 except Exception:
                     runtime_caps["depth"] = False
+                finally:
+                    mark("depth_total_ms", started)
 
             blind_road = BlindRoadAssessment(status="unavailable", direction="unknown", blocked=None)
             if self._blind_road is not None and runtime_caps["blind_road"]:
@@ -183,6 +219,18 @@ class CompositeVisionPipeline:
                 except Exception:
                     runtime_caps["blind_road"] = False
                     blind_road = BlindRoadAssessment(status="unavailable", direction="unknown", blocked=None)
+
+            if depth_future is not None:
+                started = time.perf_counter()
+                try:
+                    depth, timings = depth_future.result()
+                    merge(timings)
+                    runtime_caps["depth"] = depth.status != "unavailable"
+                except Exception:
+                    runtime_caps["depth"] = False
+                finally:
+                    mark("depth_join_wait_ms", started)
+            mark("auxiliary_wall_ms", auxiliary_started)
 
             if not any(runtime_caps.values()):
                 return VisionResult(

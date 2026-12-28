@@ -20,6 +20,13 @@ def note(name, value):
         values[name] = value
 
 
+def merge(values):
+    """子线程先独立收集阶段计时，join后仅由当前帧主线程合并。"""
+    current = _timing.get()
+    if current is not None:
+        current.update(values)
+
+
 @contextmanager
 def capture():
     values = {}

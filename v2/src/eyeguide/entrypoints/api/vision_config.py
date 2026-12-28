@@ -19,6 +19,16 @@ def warmup_shapes_from_environment():
         raise ValueError("预热尺寸需为 宽x高,宽x高") from error
 
 
+def parallel_auxiliary_from_environment(blind_road, depth):
+    mode = os.environ.get("EYEGUIDE_PARALLEL_AUXILIARY", "auto").lower()
+    if mode not in ("auto", "true", "false"):
+        raise ValueError("EYEGUIDE_PARALLEL_AUXILIARY 必须是 auto/true/false")
+    eligible = bool(blind_road and depth and blind_road.device == "cpu" and depth.device.startswith("cuda:"))
+    if mode == "true" and not eligible:
+        raise ValueError("当前并行模式仅支持CPU盲道+CUDA深度；其他组合请用auto/false")
+    return eligible and mode != "false"
+
+
 @dataclass(frozen=True)
 class VisionConfig:
     backend: str = "fake"
@@ -32,8 +42,12 @@ class VisionConfig:
     fusion: FusionConfig | None = None
     warmup: bool = False
     warmup_shapes: tuple = ((640, 640), (810, 1080))
+    parallel_auxiliary: bool = False
 
     def __post_init__(self):
+        if self.parallel_auxiliary and not (self.blind_road and self.depth and self.blind_road.device == "cpu"
+                and self.depth.device.startswith("cuda:")):
+            raise ValueError("同帧并行需要CPU盲道和CUDA深度")
         if not 1 <= len(self.warmup_shapes) <= 2 or any(len(shape) != 2 or not 0 < shape[0] <= 1920
                 or not 0 < shape[1] <= 1080 or shape[0]*shape[1] > 1920*1080 for shape in self.warmup_shapes):
             raise ValueError("预热最多两个受限的正向输入尺寸")
@@ -90,7 +104,7 @@ class VisionConfig:
                    float(os.environ.get("EYEGUIDE_MODEL_CONFIDENCE", "0.45")),
                    int(os.environ.get("EYEGUIDE_MODEL_IMAGE_SIZE", "320")), blind_road, depth,
                    fusion if fusion.enabled else None,
-                   warmup == "true", warmup_shapes_from_environment())
+                   warmup == "true", warmup_shapes_from_environment(), parallel_auxiliary_from_environment(blind_road, depth))
 
 
 def build_worker_pipeline(config: VisionConfig):
@@ -104,4 +118,5 @@ def build_worker_pipeline(config: VisionConfig):
     return CompositeVisionPipeline(obstacle_detector=obstacle, depth_estimator=depth,
                                    blind_road_segmenter=blind_road, max_concurrency=1,
                                    collect_evidence=bool(config.fusion and config.fusion.enabled),
-                                   warmup_shapes=config.warmup_shapes if config.warmup else ())
+                                   warmup_shapes=config.warmup_shapes if config.warmup else (),
+                                   parallel_auxiliary=config.parallel_auxiliary)

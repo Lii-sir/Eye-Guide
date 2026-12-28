@@ -387,6 +387,13 @@ async def verify(args, app, base, context, directory, emit):
             results = [metric.counts["results"] for metric in metrics]
             fairness = sum(results)**2 / (2 * sum(value**2 for value in results)) if sum(results) else None
             users = [metric.summary(elapsed) for metric in metrics]
+            timing_rows = list(app.state.session_manager.frame_timings)
+            timing_keys = ("pipeline_total_ms", "depth_total_ms", "blind_inference_ms", "auxiliary_wall_ms", "depth_join_wait_ms")
+            stage_means = {}
+            for key in timing_keys:
+                values = [row[key] for row in timing_rows if key in row]
+                if values:
+                    stage_means[key] = round(sum(values)/len(values), 3)
             emit({"event": "completed", "mode": args.mode, "sustained_seconds": round(sustained, 3),
                 "total_seconds": round(elapsed, 3), "duration_gate_2h": sustained >= 7200,
                 "users": users, "result_count_jain_fairness": fairness,
@@ -394,6 +401,7 @@ async def verify(args, app, base, context, directory, emit):
                     (row["half_second_window_coverage"] or 0) >= .95 for row in users),
                 "cycles": cycles, "stop_s": stopped_s, "models_reused": True, "old_results_seen": 0,
                 "resource_first": resource_first, "resource_last": resource_last, "resource_peaks": resource_peaks,
+                "stage_sample": {"scope": "last_64_delivered_including_expired", "count": len(timing_rows), "mean_ms": stage_means},
                 "diagnostics": snapshot, "scope": "local signed identities, desktop replay, not Android/production IdP/field safety"})
         finally:
             for client in clients:
@@ -414,6 +422,7 @@ def main():
     parser.add_argument("--gap", type=float, default=3)
     parser.add_argument("--fps", type=float, default=5)
     parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("--parallel-auxiliary", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--gpu-index", type=int, default=0)
     parser.add_argument("--depth-max-input-edge", type=int, default=0)
     parser.add_argument("--ai-python", type=Path, default=REPOSITORY / "v1/.venv/Scripts/python.exe")
@@ -447,9 +456,11 @@ def main():
         emit({"event": "configuration", "mode": args.mode, "duration_seconds": args.duration,
               "offered_fps_per_user": args.fps, "result_ttl_ms": 500, "test_identity_minutes": minutes,
               "depth_max_input_edge": args.depth_max_input_edge, "interrupt_every": args.interrupt_every,
+              "parallel_auxiliary_requested": args.parallel_auxiliary,
               "device": args.device if args.mode == "real" else "process-fake"})
         environment = service_environment(directory, ai_python=args.ai_python, device=args.device,
-            depth_max_input_edge=args.depth_max_input_edge, test_identity_minutes=minutes) if args.mode == "real" else demo_environment(
+            depth_max_input_edge=args.depth_max_input_edge, test_identity_minutes=minutes,
+            parallel_auxiliary=args.parallel_auxiliary) if args.mode == "real" else demo_environment(
                 directory, process_worker=True, test_identity_minutes=minutes)
         with environment as (app, ca, cert, key):
             listener = socket.socket(); listener.bind(("127.0.0.1", 0))

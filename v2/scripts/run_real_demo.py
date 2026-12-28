@@ -33,7 +33,7 @@ def attach_ai_environment(ai_python: Path):
 @contextmanager
 def service_environment(directory: Path, *, ai_python: Path, device="cpu", ttl_ms=500,
                         yolo_weights=None, blind_weights=None, blind_config=None, paddleseg_root=None, depth_dir=None,
-                        depth_max_input_edge=None, test_identity_minutes=20):
+                        depth_max_input_edge=None, test_identity_minutes=20, parallel_auxiliary=None):
     attach_ai_environment(ai_python)
     log = logging.getLogger("eyeguide.runtime.inference_worker")
     if not log.handlers:
@@ -45,7 +45,7 @@ def service_environment(directory: Path, *, ai_python: Path, device="cpu", ttl_m
     from eyeguide.adapters.paddle_blind_road import BlindRoadConfig
     from eyeguide.domain.risk_fusion import FusionConfig
     from eyeguide.entrypoints.api.v2_sessions import DEFAULT_LIMITS
-    from eyeguide.entrypoints.api.vision_config import VisionConfig, warmup_shapes_from_environment
+    from eyeguide.entrypoints.api.vision_config import VisionConfig, warmup_shapes_from_environment, parallel_auxiliary_from_environment
     from eyeguide.entrypoints.replay_obstacles import file_sha256
 
     yolo_weights = Path(yolo_weights or REPOSITORY / "v1/weights/yolo26n.pt").resolve()
@@ -62,6 +62,8 @@ def service_environment(directory: Path, *, ai_python: Path, device="cpu", ttl_m
                            if depth_max_input_edge is None else depth_max_input_edge),
         fusion=replace(FusionConfig.from_environment(), enabled=True), warmup=True,
         warmup_shapes=warmup_shapes_from_environment())
+    config = replace(config, parallel_auxiliary=parallel_auxiliary_from_environment(config.blind_road, config.depth)
+                     if parallel_auxiliary is None else parallel_auxiliary)
     local = Path(os.environ.get("EYEGUIDE_CACHE_DIR", PROJECT / ".local" / "real-demo-cache"))
     for name in ("ultralytics", "matplotlib", "torch", "cuda"):
         (local / name).mkdir(parents=True, exist_ok=True)
@@ -84,6 +86,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ai-python", type=Path, default=REPOSITORY / "v1/.venv/Scripts/python.exe")
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--parallel-auxiliary", action=argparse.BooleanOptionalAction, default=None,
+                        help="CPU盲道与CUDA深度同帧重叠；默认auto，--no-parallel-auxiliary用于串行对照")
     parser.add_argument("--depth-max-input-edge", type=int, help="可选深度长边限制；0 保持原模型配置，518 用于低延迟对照")
     parser.add_argument("--port", type=int, default=8443)
     parser.add_argument("--state-dir", type=Path, default=PROJECT / ".local/real-demo")
@@ -92,7 +96,8 @@ def main():
     if not 1 <= args.port <= 65535 or not 0 < args.result_ttl_ms <= 30000:
         parser.error("端口或 TTL 无效")
     with service_environment(args.state_dir.resolve(), ai_python=args.ai_python, device=args.device,
-                             ttl_ms=args.result_ttl_ms, depth_max_input_edge=args.depth_max_input_edge) as (app, ca, cert, key):
+                             ttl_ms=args.result_ttl_ms, depth_max_input_edge=args.depth_max_input_edge,
+                             parallel_auxiliary=args.parallel_auxiliary) as (app, ca, cert, key):
         import uvicorn
         from eyeguide.runtime.connection_lease import ConnectionPolicy
         print(f"Real HTTPS: https://localhost:{args.port}; CA: {ca}", flush=True)

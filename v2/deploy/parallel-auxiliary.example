@@ -1,0 +1,32 @@
+# 同帧CPU/GPU重叠（配置/命令说明，不作shell脚本直接执行）
+# EYEGUIDE_PARALLEL_AUXILIARY=auto（默认）/true/false
+# auto：仅CPU盲道+CUDA深度同时启用时选择；其他组合串行。
+# true：明确要求上述组合；配置不符启动报错。false：恢复原串行。
+# 不改变模型、预处理、阈值、输入尺寸、500ms有效期或每帧三模型调用频率。
+# YOLO先运行；同一帧的深度在一个专属线程执行，盲道在进程主线程执行；
+# join后才融合。同一工作器仍一次处理一帧，各用户仍有界轮转、只留最新待处理帧。
+# 不缓存/混合前帧证据；停止抑制旧结果，硬超时仍由父进程终止并确认退出。
+# 正常关闭会join并释放线程。CPU占用可能增加，目标部署硬件需独立验收。
+# 无新增依赖、下载或许可；Fake模式不变。
+#
+# 项目根目录PowerShell，本机测试身份与只读AI资产（不是生产登录）：
+# .\v2\.venv-service\Scripts\python.exe -B v2/scripts/run_real_demo.py --device cuda:0
+# 默认auto；加 --no-parallel-auxiliary 回退；--parallel-auxiliary 强制启用。
+# 若继续使用此前可选深度长边预算，显式追加 --depth-max-input-edge 518；
+# 原尺寸默认0保持不变，预算的场景质量需独立验证。
+# 等待 /readyz=200；通过现有本地诊断快照检查 worker.execution_mode。
+# 模式为same_frame_cpu_gpu_parallel或serial，模型失败仍明确不可用。
+#
+# 两用户短对照（新目录，勿覆盖已有报告；同参数/样本/设备，保持5FPS输入）：
+# .\v2\.venv-service\Scripts\python.exe -B v2/scripts/verify_concurrent_sessions.py --mode real --duration 60 --interrupt-every 1800 --gap 1 --fps 5 --device cuda:0 --depth-max-input-edge 518 --no-parallel-auxiliary --output-dir v2/.local/parallel-check/serial
+# .\v2\.venv-service\Scripts\python.exe -B v2/scripts/verify_concurrent_sessions.py --mode real --duration 60 --interrupt-every 1800 --gap 1 --fps 5 --device cuda:0 --depth-max-input-edge 518 --parallel-auxiliary --output-dir v2/.local/parallel-check/parallel
+# .\v2\.venv\Scripts\python.exe -B v2/scripts/inspect_concurrent_run.py --run-dir v2/.local/parallel-check/parallel
+# counts.sent/accepted/results/timely分别是发送/接受/收到/可用且未过期未停止的结果；
+# timely_fps分母为total_seconds（含结束阶段的断连/重建/停止演练），不是仅正常窗口。
+# 检查timely_per_accepted和timely_per_result两个分母，不能只看收到结果的及时率。
+# stage_sample为最后最多64个已投递帧（含过期）；并行阶段耗时有重叠，不可相加。
+#
+# 两张本地样本数值一致性（输出只落v2/.local新目录）：
+# .\v2\.venv-service\Scripts\python.exe -B v2/scripts/verify_auxiliary_parallel.py
+# 可用 --source 图1 图2 及 --yolo-weights/--blind-dir/--depth-dir/--paddleseg-root
+# 指定其他已批准本地资产，不限V1。结果核对不等于场景质量或手机端验收。

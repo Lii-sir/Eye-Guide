@@ -47,6 +47,7 @@ class WorkerPolicy:
 
 def _worker_main(connection, factory, backend):
     """spawn 子进程中加载模型；不读取数据库、WebSocket、令牌或用户偏好。"""
+    pipeline = None
     try:
         started = time.perf_counter()
         pipeline = factory()
@@ -55,7 +56,8 @@ def _worker_main(connection, factory, backend):
         started = time.perf_counter()
         warmup = getattr(pipeline, "warmup", lambda: {})()
         startup = {"initialization_ms": round(initialization_ms, 2),
-                   "warmup_ms": round((time.perf_counter() - started) * 1000, 2), "shapes": warmup}
+                   "warmup_ms": round((time.perf_counter() - started) * 1000, 2), "shapes": warmup,
+                   "execution_mode": getattr(pipeline, "execution_mode", "serial")}
         caps = getattr(pipeline, "capabilities_snapshot", lambda: dict(CAPABILITIES))()
         versions = getattr(pipeline, "model_versions_snapshot", lambda: {"backend": backend})()
         details = getattr(pipeline, "model_status_snapshot", lambda: {})()
@@ -78,7 +80,11 @@ def _worker_main(connection, factory, backend):
         except (EOFError, OSError):
             pass
     finally:
-        connection.close()
+        try:
+            if pipeline is not None:
+                getattr(pipeline, "close", lambda: None)()
+        finally:
+            connection.close()
 
 
 def _dispose_process(process, connection, timeout):
@@ -172,6 +178,7 @@ class ProcessVisionWorker:
 
     def diagnostic_snapshot(self):
         return {"ready": self.is_ready, "state": self.detail, "backend": self.backend,
+                "execution_mode": self.startup_timings.get("execution_mode", "not_loaded"),
                 "restarts": self.restarts, "restart_budget": self.policy.max_restarts,
                 "in_flight": int(self._busy), "waiting_sessions": max(0, len(self._tickets) - int(self._busy)),
                 "capabilities": self.capabilities_snapshot()}
