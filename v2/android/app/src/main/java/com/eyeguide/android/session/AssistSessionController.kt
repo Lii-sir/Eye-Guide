@@ -192,6 +192,11 @@ class AssistSessionController(
     private fun callbacks(token: Long, owner: LifecycleOwner, expectedSession: String) = object : StreamCallbacks {
         override fun onReady(message: ReadyMessage) { scope.launch {
             if (!isCurrent(token)) return@launch
+            if (message.capabilities.backend == "real" && !message.capabilities.obstacles &&
+                !message.capabilities.blindRoad && !message.capabilities.depth) {
+                fail(token, "感知模型未就绪，辅助不可用，请检查服务状态")
+                return@launch
+            }
             if (message.protocolVersion != "2.0" || message.sessionId != expectedSession || message.seq != 0L ||
                 message.connectionId.isBlank() || _state.value.activeConnectionId != null || !validLimits(message.limits)) {
                 fail(token, "服务会话参数不符合协议，请检查服务版本")
@@ -227,8 +232,9 @@ class AssistSessionController(
             val current = _state.value
             val decision = alertDecider.evaluate(message, nowElapsedMs(), current.limits?.resultTtlMs ?: 500.0, current.isMuted)
             _state.update { it.copy(framesReceivedResults = it.framesReceivedResults + 1,
-                riskSummary = message.risk?.summary,
-                framesExpiredDropped = it.framesExpiredDropped + if (decision.dropReason == "expired_ttl") 1 else 0,
+                riskSummary = if (message.status == "expired" || decision.dropReason == "expired_ttl")
+                    "结果已过期，当前提醒不可用" else if (message.status == "unavailable") "感知不可用" else message.risk?.summary,
+                framesExpiredDropped = it.framesExpiredDropped + if (decision.dropReason == "expired_ttl" || message.status == "expired") 1 else 0,
                 lastHazardLevel = if (decision.dropReason == "expired_ttl" || message.status != "ok") "unknown" else message.hazardLevel) }
             if (decision.shouldSpeak) decision.text?.let { speaker.speak(it, decision.interruptCurrent) }
         } }

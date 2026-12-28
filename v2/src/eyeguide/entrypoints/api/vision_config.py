@@ -11,6 +11,14 @@ from eyeguide.adapters.depth_anything import DepthConfig, LocalDepthAnythingEsti
 from eyeguide.domain.risk_fusion import FusionConfig
 
 
+def warmup_shapes_from_environment():
+    try:
+        return tuple(tuple(int(value) for value in shape.split("x"))
+                     for shape in os.environ.get("EYEGUIDE_MODEL_WARMUP_SHAPES", "640x640,810x1080").split(","))
+    except ValueError as error:
+        raise ValueError("预热尺寸需为 宽x高,宽x高") from error
+
+
 @dataclass(frozen=True)
 class VisionConfig:
     backend: str = "fake"
@@ -22,8 +30,13 @@ class VisionConfig:
     blind_road: BlindRoadConfig | None = None
     depth: DepthConfig | None = None
     fusion: FusionConfig | None = None
+    warmup: bool = False
+    warmup_shapes: tuple = ((640, 640), (810, 1080))
 
     def __post_init__(self):
+        if not 1 <= len(self.warmup_shapes) <= 2 or any(len(shape) != 2 or not 0 < shape[0] <= 1920
+                or not 0 < shape[1] <= 1080 or shape[0]*shape[1] > 1920*1080 for shape in self.warmup_shapes):
+            raise ValueError("预热最多两个受限的正向输入尺寸")
         if self.backend not in ("fake", "process-fake", "yolo", "blind-road", "depth"):
             raise ValueError("感知后端必须为 fake、process-fake、yolo、blind-road 或 depth")
         if self.backend == "yolo" and not self.weights:
@@ -44,6 +57,9 @@ class VisionConfig:
 
     @classmethod
     def from_environment(cls):
+        warmup = os.environ.get("EYEGUIDE_MODEL_WARMUP", "true").lower()
+        if warmup not in ("true", "false"):
+            raise ValueError("EYEGUIDE_MODEL_WARMUP 必须为 true 或 false")
         fusion = FusionConfig.from_environment()
         depth_enabled = os.environ.get("EYEGUIDE_DEPTH_ENABLED", "false").lower()
         if depth_enabled not in ("true", "false"):
@@ -72,7 +88,8 @@ class VisionConfig:
                    os.environ.get("EYEGUIDE_MODEL_VERSION", "unversioned"),
                    float(os.environ.get("EYEGUIDE_MODEL_CONFIDENCE", "0.45")),
                    int(os.environ.get("EYEGUIDE_MODEL_IMAGE_SIZE", "320")), blind_road, depth,
-                   fusion if fusion.enabled else None)
+                   fusion if fusion.enabled else None,
+                   warmup == "true", warmup_shapes_from_environment())
 
 
 def build_worker_pipeline(config: VisionConfig):
@@ -85,4 +102,5 @@ def build_worker_pipeline(config: VisionConfig):
     depth = LocalDepthAnythingEstimator(config.depth) if config.depth is not None else None
     return CompositeVisionPipeline(obstacle_detector=obstacle, depth_estimator=depth,
                                    blind_road_segmenter=blind_road, max_concurrency=1,
-                                   collect_evidence=bool(config.fusion and config.fusion.enabled))
+                                   collect_evidence=bool(config.fusion and config.fusion.enabled),
+                                   warmup_shapes=config.warmup_shapes if config.warmup else ())

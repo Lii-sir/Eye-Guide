@@ -8,6 +8,7 @@ import logging
 import math
 import multiprocessing
 import os
+import time
 from uuid import uuid4
 
 from eyeguide.domain.session import DepthAssessment, FrameJob, VisionResult
@@ -47,11 +48,18 @@ class WorkerPolicy:
 def _worker_main(connection, factory, backend):
     """spawn 子进程中加载模型；不读取数据库、WebSocket、令牌或用户偏好。"""
     try:
+        started = time.perf_counter()
         pipeline = factory()
+        initialization_ms = (time.perf_counter() - started) * 1000
+        connection.send(("warming", initialization_ms))
+        started = time.perf_counter()
+        warmup = getattr(pipeline, "warmup", lambda: {})()
+        startup = {"initialization_ms": round(initialization_ms, 2),
+                   "warmup_ms": round((time.perf_counter() - started) * 1000, 2), "shapes": warmup}
         caps = getattr(pipeline, "capabilities_snapshot", lambda: dict(CAPABILITIES))()
         versions = getattr(pipeline, "model_versions_snapshot", lambda: {"backend": backend})()
         details = getattr(pipeline, "model_status_snapshot", lambda: {})()
-        connection.send(("ready", caps, versions, details))
+        connection.send(("ready", caps, versions, details, startup))
         while True:
             request = connection.recv()
             if request is None:
@@ -93,6 +101,8 @@ class ProcessVisionWorker:
         self.backend = backend
         self.detail = "not_started"
         self.restarts = 0
+        self.startup_timings = {}
+        self._recovery_task = None
         self._factory = factory
         self._process = None
         self._connection = None
@@ -111,6 +121,48 @@ class ProcessVisionWorker:
     @property
     def pid(self):
         return self._process.pid if self._process is not None else None
+
+    @property
+    def is_ready(self):
+        try:
+            alive = self._process is not None and self._process.is_alive()
+        except ValueError:
+            alive = False
+        if not alive and self.detail == "ready" and not self._closed:
+            self.detail = "runtime_unavailable"
+            self._caps = dict(CAPABILITIES)
+        return not self._closed and not self._disabled and self.detail == "ready" and alive
+
+    def request_recovery(self):
+        if self._closed or self._disabled or self.detail != "runtime_unavailable":
+            return
+        if self.restarts >= self.policy.max_restarts:
+            self.detail = "restart_exhausted"
+            self._disabled = True
+            return
+        if self._recovery_task is not None and not self._recovery_task.done():
+            return
+
+        async def recover():
+            await asyncio.sleep(max(0, self._retry_at - asyncio.get_running_loop().time()))
+            async with self._rpc_lock:
+                if self._closed or self._disabled:
+                    return
+                if self._process is not None:
+                    if self._process.is_alive():
+                        return
+                    await self._retire()
+                if self.restarts >= self.policy.max_restarts:
+                    return
+                self.restarts += 1
+                try:
+                    await self._launch()
+                except Exception as error:
+                    await self._retire()
+                    self.detail = "runtime_unavailable"
+                    self._retry_at = asyncio.get_running_loop().time() + self.policy.restart_delay
+                    logger.warning("工作器后台恢复失败：%s", type(error).__name__)
+        self._recovery_task = asyncio.create_task(recover(), name="inference-recovery")
 
     def capabilities_snapshot(self):
         return dict(self._caps)
@@ -208,6 +260,9 @@ class ProcessVisionWorker:
             raise
 
     async def _launch(self):
+        self.detail = "loading"
+        logger.info("推理工作器加载中，尚未就绪")
+        self._caps = dict(CAPABILITIES)
         context = multiprocessing.get_context("spawn")
         parent, child = context.Pipe()
         process = context.Process(target=_worker_main, args=(child, self._factory, self.backend), daemon=True)
@@ -219,10 +274,20 @@ class ProcessVisionWorker:
             raise
         child.close()
         self._process, self._connection = process, parent
-        message = await self._io(parent.recv, self.policy.start_timeout)
+        deadline = asyncio.get_running_loop().time() + self.policy.start_timeout
+        while True:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                await self._retire()
+                raise TimeoutError("加载或预热超时")
+            message = await self._io(parent.recv, remaining)
+            if message[0] != "warming":
+                break
+            self.detail = "warming"
+            logger.info("模型加载完成，预热中，尚未就绪")
         if message[0] != "ready":
             raise RuntimeError("模型初始化失败")
-        _, caps, versions, details = message
+        _, caps, versions, details, self.startup_timings = message
         self._caps = {name: bool(caps.get(name, False)) for name in CAPABILITIES}
         self._versions = {**versions, "backend": self.backend}
         perception_available = any(self._caps.values())
@@ -244,7 +309,7 @@ class ProcessVisionWorker:
             except Exception as error:
                 self._disabled = True
                 self._caps = dict(CAPABILITIES)
-                self.detail = "startup_failed"
+                self.detail = "startup_timeout" if isinstance(error, TimeoutError) else "startup_failed"
                 await self._retire()
                 logger.warning("推理工作器启动失败：%s", type(error).__name__)
 
@@ -289,6 +354,10 @@ class ProcessVisionWorker:
                 result = message[2]
                 self._caps = {name: bool(result.capabilities.get(name, False)) for name in CAPABILITIES}
                 self.detail = "model_runtime_unavailable" if result.status == "unavailable" else "ready"
+                if result.status == "unavailable":
+                    await self._retire()
+                    self.detail = "runtime_unavailable"
+                    self._retry_at = loop.time() + self.policy.restart_delay
                 return result
             except Exception as error:
                 self._caps = dict(CAPABILITIES)
@@ -300,6 +369,9 @@ class ProcessVisionWorker:
 
     async def close(self):
         self._closed = True
+        if self._recovery_task is not None:
+            self._recovery_task.cancel()
+            await asyncio.gather(self._recovery_task, return_exceptions=True)
         for key in list(self._tickets):
             self.cancel_waiting(key)
         # 停机不再等待一次完整推理；终止会唤醒正在 recv 的实际调用。

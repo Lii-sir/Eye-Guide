@@ -14,7 +14,8 @@ class SystemClock:
         return time.time() * 1000.0
 
     def monotonic(self) -> float:
-        return time.monotonic()
+        # Windows Python 3.10 的 monotonic 可能仅约 15ms 分辨率；QPC 同样单调且更精细。
+        return time.perf_counter()
 
 
 class FakeVisionPipeline:

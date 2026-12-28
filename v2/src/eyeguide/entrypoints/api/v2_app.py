@@ -162,6 +162,17 @@ def create_app(
     app.state.session_lifetime = lifetime
     app.state.runtime_instance = instances
     app.state.inference_worker = inference_worker
+    app.state.session_manager = manager
+
+    @app.get("/readyz", include_in_schema=False)
+    def ready_status():
+        try:
+            instances.ensure_available()
+            ready = inference_worker is None or inference_worker.is_ready
+        except (IdentityError, SQLAlchemyError):
+            ready = False
+        return JSONResponse({"ready": ready, "inference": inference_worker.detail if inference_worker else "fake"},
+                            status_code=200 if ready else 503)
 
     def error_response(request: Request, status: int, code: str, message: str, retryable: bool = False) -> JSONResponse:
         body = ErrorResponse(error=ApiError(

@@ -22,6 +22,15 @@ async def deny_connection_busy(websocket: WebSocket) -> None:
         await websocket.close(code=1013, reason="BUSY")
 
 
+async def deny_model_unavailable(websocket: WebSocket, state: str) -> None:
+    if "websocket.http.response" in websocket.scope.get("extensions", {}):
+        body = ErrorResponse(error=ApiError(code="MODEL_UNAVAILABLE", message="模型尚未就绪或不可用，请检查服务状态",
+            retryable=state in ("loading", "warming", "runtime_unavailable"), request_id=uuid4()))
+        await websocket.send_denial_response(JSONResponse(body.model_dump(mode="json"), status_code=503))
+    else:
+        await websocket.close(code=1013, reason="MODEL_UNAVAILABLE")
+
+
 class IncomingMessageError(IdentityError):
     def __init__(self, code: str, message: str, close_code: int | None = None) -> None:
         super().__init__(code, message)

@@ -24,6 +24,7 @@ async def verify(args, app, base, ssl_context, directory, emit):
 
     token = (directory / "demo-a.token").read_text(encoding="utf-8")
     headers = {"Authorization": "Bearer " + token}
+    ttl_outcomes = []
     async with httpx.AsyncClient(base_url=base, verify=ssl_context, trust_env=False, timeout=30) as client:
         assert (await client.get("/api/v2/me")).status_code == 401
         me = await client.get("/api/v2/me", headers=headers)
@@ -61,16 +62,17 @@ async def verify(args, app, base, ssl_context, directory, emit):
 
                 ping_task = asyncio.create_task(heartbeats())
                 try:
-                    samples = args.source[-1:] if stop_in_flight else args.source
+                    samples = args.source[-1:] if stop_in_flight else args.source * args.repeat
                     for source in samples:
+                        encoded_started = time.perf_counter()
                         frames = local_frames(source.resolve(), 1)
                         try:
                             data, width, height = next(frames)
                         finally:
                             frames.close()
                         frame_id = str(uuid4())
-                        started = time.monotonic()
-                        await send("sensor.frame", frame_id=frame_id, captured_elapsed_ms=started * 1000,
+                        started = time.perf_counter()
+                        await send("sensor.frame", frame_id=frame_id, captured_elapsed_ms=encoded_started * 1000,
                                    width=width, height=height, image_jpeg_b64=base64.b64encode(data).decode())
                         accepted = False
                         while True:
@@ -90,14 +92,26 @@ async def verify(args, app, base, ssl_context, directory, emit):
                             assert message["type"] == "frame.result", message.get("type")
                             assert not stop_in_flight, "late frame result after stop"
                             assert accepted and message["frame_id"] == frame_id
-                            assert message["status"] == "ok", "functional frame expired or unavailable"
-                            assert message["risk"]["status"] in ("observed", "unknown")
+                            assert message["status"] == "ok" or (args.allow_expired and message["status"] == "expired"), "frame expired or unavailable"
+                            assert message["risk"]["status"] in ("observed", "unknown", "expired")
                             assert all(obj["distance_meters"] is None for obj in message["detections"])
-                            if message["risk"]["status"] == "observed":
-                                assert message["speech"] is not None
-                            else:
+                            if message["risk"]["status"] != "observed":
                                 assert message["hazard_level"] == "unknown" and message["speech"] is None
-                            emit({"event": "result", "sample": source.name, "elapsed_ms": round((time.monotonic()-started)*1000, 2),
+                            received = time.perf_counter()
+                            client_age = (received - encoded_started) * 1000
+                            client_expired = client_age > ready["limits"]["result_ttl_ms"]
+                            ttl_outcomes.append(not client_expired and message["status"] == "ok")
+                            assert args.allow_expired or not client_expired, "client capture-to-result TTL exceeded"
+                            timings = None
+                            for _ in range(100):
+                                timings = next((row for row in list(app.state.session_manager.frame_timings) if row["frame_id"] == frame_id), None)
+                                if timings is not None: break
+                                await asyncio.sleep(.01)
+                            emit({"event": "result", "sample": source.name, "elapsed_ms": round((received-started)*1000, 2),
+                                  "encode_ms": round((started-encoded_started)*1000, 2), "timings": timings,
+                                  "capture_to_result_ms": round(client_age, 2),
+                                  "client_action": "drop_expired" if client_expired or message["status"] == "expired" else "accept",
+                                  "client_speech": bool(not client_expired and message["status"] == "ok" and message["speech"]),
                                   "message": message})
                             break
                     if not stop_in_flight:
@@ -120,21 +134,23 @@ async def verify(args, app, base, ssl_context, directory, emit):
                 finally:
                     ping_task.cancel()
                     await asyncio.gather(ping_task, return_exceptions=True)
-            deadline = time.monotonic() + 20
+            deadline = time.perf_counter() + 20
             while True:
                 summary = (await client.get(f"/api/v2/assist-sessions/{session_id}", headers=headers)).json()
                 if summary["state"] == "ended":
                     assert summary["end_reason"] == "user_stop"
                     emit({"event": "summary", "state": summary["state"], "counts": summary["summary"]})
                     break
-                assert time.monotonic() < deadline, "session did not finalize"
+                assert time.perf_counter() < deadline, "session did not finalize"
                 await asyncio.sleep(.05)
 
         pid = app.state.inference_worker.pid
         await run_session(await session())
         await run_session(await session(), stop_in_flight=True)
         assert app.state.inference_worker.pid == pid, "models reloaded across sessions"
-        emit({"event": "passed", "models_reused": True, "late_results": 0})
+        emit({"event": "passed", "models_reused": True, "late_results": 0,
+              "realtime_all_frames_within_ttl": all(ttl_outcomes),
+              "expired_frames": sum(not value for value in ttl_outcomes), "frame_count": len(ttl_outcomes)})
 
 
 def main():
@@ -145,12 +161,14 @@ def main():
     parser.add_argument("--ai-python", type=Path, default=REPOSITORY / "v1/.venv/Scripts/python.exe")
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--result-ttl-ms", type=float, default=500)
+    parser.add_argument("--repeat", type=int, default=1, help="两张样例短序列重复 1—3 次")
+    parser.add_argument("--allow-expired", action="store_true", help="测量模式保留过期失败，不伪报实时通过")
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--source", type=Path, nargs="+", default=[
         REPOSITORY / "v1/.venv/Lib/site-packages/ultralytics/assets/bus.jpg",
         REPOSITORY / "v1/datasets/blind_road_paddleseg/images/val/-_-_71_005_jpeg_jpg.rf.246c07c2774a6810477993017494476e.jpg"])
     args = parser.parse_args()
-    if not 1 <= len(args.source) <= 2 or not 0 < args.result_ttl_ms <= 30000:
+    if not 1 <= len(args.source) <= 2 or not 0 < args.result_ttl_ms <= 30000 or not 1 <= args.repeat <= 3:
         parser.error("最多两张本地样例，TTL 需在 0—30000ms 内")
     attach_ai_environment(args.ai_python)
     import uvicorn
@@ -172,11 +190,12 @@ def main():
             thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
             thread.start()
             try:
-                deadline = time.monotonic() + 150
-                while not server.started and thread.is_alive() and time.monotonic() < deadline:
+                deadline = time.perf_counter() + 150
+                while not server.started and thread.is_alive() and time.perf_counter() < deadline:
                     time.sleep(.05)
                 assert server.started, "real service did not start"
                 emit({"event": "server", "transport": "HTTPS/WSS", "device": args.device,
+                      "startup": app.state.inference_worker.startup_timings,
                       "result_ttl_ms": args.result_ttl_ms, "functional_profile": args.result_ttl_ms != 500})
                 context = ssl.create_default_context(cafile=str(ca))
                 asyncio.run(verify(args, app, f"https://localhost:{port}", context, directory, emit))

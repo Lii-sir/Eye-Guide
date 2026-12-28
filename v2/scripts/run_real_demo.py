@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 import argparse
 import json
+import logging
 import os
 from pathlib import Path
 import subprocess
@@ -33,13 +34,17 @@ def attach_ai_environment(ai_python: Path):
 def service_environment(directory: Path, *, ai_python: Path, device="cpu", ttl_ms=500,
                         yolo_weights=None, blind_weights=None, blind_config=None, paddleseg_root=None, depth_dir=None):
     attach_ai_environment(ai_python)
+    log = logging.getLogger("eyeguide.runtime.inference_worker")
+    if not log.handlers:
+        log.addHandler(logging.StreamHandler(sys.stderr))
+    log.setLevel(logging.INFO)
     import uvicorn  # 验证在附加路径后仍优先使用新后端环境。
     from run_fake_demo import demo_environment
     from eyeguide.adapters.depth_anything import DepthConfig
     from eyeguide.adapters.paddle_blind_road import BlindRoadConfig
     from eyeguide.domain.risk_fusion import FusionConfig
     from eyeguide.entrypoints.api.v2_sessions import DEFAULT_LIMITS
-    from eyeguide.entrypoints.api.vision_config import VisionConfig
+    from eyeguide.entrypoints.api.vision_config import VisionConfig, warmup_shapes_from_environment
     from eyeguide.entrypoints.replay_obstacles import file_sha256
 
     yolo_weights = Path(yolo_weights or REPOSITORY / "v1/weights/yolo26n.pt").resolve()
@@ -52,7 +57,8 @@ def service_environment(directory: Path, *, ai_python: Path, device="cpu", ttl_m
         blind_road=BlindRoadConfig(str(blind_weights), str(blind_config), str(paddleseg_root),
                                    version=version(blind_weights)),
         depth=DepthConfig(str(depth_dir), device, version(depth_dir / "model.safetensors")),
-        fusion=replace(FusionConfig.from_environment(), enabled=True))
+        fusion=replace(FusionConfig.from_environment(), enabled=True), warmup=True,
+        warmup_shapes=warmup_shapes_from_environment())
     local = PROJECT / ".local" / "real-demo-cache"
     for name in ("ultralytics", "matplotlib", "torch", "cuda"):
         (local / name).mkdir(parents=True, exist_ok=True)
@@ -85,6 +91,7 @@ def main():
         import uvicorn
         from eyeguide.runtime.connection_lease import ConnectionPolicy
         print(f"Real HTTPS: https://localhost:{args.port}; CA: {ca}", flush=True)
+        print("模型加载和预热尚需等待；/readyz 返回 200 后才可开始采集。", flush=True)
         print(f"测试令牌位于 {args.state_dir}；本机临时签名身份，不是生产 IdP 登录。TTL={args.result_ttl_ms}ms", flush=True)
         uvicorn.run(app, host="127.0.0.1", port=args.port, workers=1, access_log=False,
                     ws="websockets-sansio", ws_max_size=ConnectionPolicy().max_message_bytes,

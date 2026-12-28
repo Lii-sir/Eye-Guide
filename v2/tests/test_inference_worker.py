@@ -11,6 +11,7 @@ import unittest
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+from starlette.testclient import WebSocketDenialResponse
 
 from eyeguide.adapters.fake import SystemClock
 from eyeguide.adapters.identity_store import IdentityDatabase
@@ -69,7 +70,73 @@ class ControlledPipeline:
                             speech=SpeechCandidate("CONTROLLED", "模拟提醒", "normal", "controlled"))
 
 
+@dataclass
+class WarmFactory(ControlledFactory):
+    fail_warmup: bool = False
+
+    def __call__(self):
+        pipeline = super().__call__()
+        return WarmPipeline(pipeline.directory, self.fail_warmup)
+
+
+class WarmPipeline(ControlledPipeline):
+    def __init__(self, directory, fail):
+        super().__init__(directory)
+        self.fail = fail
+
+    def warmup(self):
+        (self.directory / "warming").touch()
+        if self.fail:
+            raise RuntimeError("private warmup failure")
+        deadline = time.monotonic() + 5
+        while not (self.directory / "warm-release").exists():
+            if time.monotonic() > deadline:
+                raise TimeoutError()
+            time.sleep(.01)
+        return {"controlled_ms": 1}
+
+
 class ProcessWorkerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_warmup_gates_capabilities_and_does_not_reload_model(self):
+        worker = ProcessVisionWorker(WarmFactory(str(self.directory)), WorkerPolicy(start_timeout=8))
+        try:
+            task = asyncio.create_task(worker.start())
+            await self.wait_for(lambda: (self.directory / "warming").exists())
+            await self.wait_for(lambda: worker.detail == "warming")
+            self.assertFalse(worker.is_ready)
+            self.assertFalse(any(worker.capabilities_snapshot().values()))
+            (self.directory / "warm-release").touch()
+            await task
+            self.assertTrue(worker.is_ready)
+            self.assertEqual(worker.startup_timings["shapes"], {"controlled_ms": 1})
+            self.assertEqual(len((self.directory / "loads").read_text().splitlines()), 1)
+            worker._process.kill()
+            worker._process.join(1)
+            self.assertFalse(worker.is_ready)
+            worker.request_recovery()
+            await self.wait_for(lambda: worker.is_ready)
+            self.assertEqual(worker.restarts, 1)
+        finally:
+            await worker.close()
+
+    async def test_warmup_failure_never_advertises_ready(self):
+        worker = ProcessVisionWorker(WarmFactory(str(self.directory), fail_warmup=True), WorkerPolicy(start_timeout=8))
+        try:
+            await worker.start()
+            self.assertEqual(worker.detail, "startup_failed")
+            self.assertFalse(worker.is_ready)
+            self.assertIsNone(worker.pid)
+        finally:
+            await worker.close()
+        timed_out = ProcessVisionWorker(WarmFactory(str(self.directory)), WorkerPolicy(start_timeout=1.5))
+        try:
+            await timed_out.start()
+            self.assertEqual(timed_out.detail, "startup_timeout")
+            self.assertFalse(timed_out.is_ready)
+            self.assertIsNone(timed_out.pid)
+        finally:
+            await timed_out.close()
+
     async def asyncSetUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -130,7 +197,8 @@ class ProcessWorkerTests(unittest.IsolatedAsyncioTestCase):
         unavailable = await asyncio.wait_for(self.infer(b"hang"), 4)
         self.assertEqual((unavailable.status, unavailable.hazard_level, unavailable.speech), ("unavailable", "unknown", None))
         self.assertNotIn(pid, [p.pid for p in multiprocessing.active_children()])
-        await asyncio.sleep(.04)
+        self.worker.request_recovery()
+        await self.wait_for(lambda: self.worker.is_ready)
         self.assertEqual((await self.infer(b"ok")).status, "ok")
         self.assertEqual(self.worker.restarts, 1)
         self.assertEqual((await self.infer(b"crash")).status, "unavailable")
@@ -207,21 +275,16 @@ class WorkerApiTests(unittest.TestCase):
                         vision_config=VisionConfig(backend="yolo", weights=str(root / "missing.pt")))) as client:
                     self.assertEqual(client.app.state.inference_worker.detail, "models_unavailable")
                     self.assertIsNone(client.app.state.inference_worker.pid)
+                    self.assertEqual(client.get("/readyz").status_code, 503)
                     headers = {"Authorization": "Bearer " + tokens.token()}
                     device = client.post("/api/v2/devices", headers=headers, json={
                         "installation_id": str(uuid4()), "label": "phone", "app_version": "0.2.0"}).json()["device_id"]
                     session = client.post("/api/v2/assist-sessions", headers={**headers, "Idempotency-Key": str(uuid4())},
                         json={"device_id": device, "protocol_version": "2.0"}).json()["session_id"]
-                    with client.websocket_connect(f"/api/v2/assist-sessions/{session}/stream", headers=headers) as ws:
-                        ready = ws.receive_json()
-                        self.assertEqual(ready["capabilities"], {"backend": "real", "obstacles": False, "depth": False, "blind_road": False})
-                        envelope = {"protocol_version": "2.0", "session_id": session, "connection_id": ready["connection_id"]}
-                        ws.send_json({**envelope, "type": "sensor.frame", "seq": 1, "frame_id": str(uuid4()),
-                                      "captured_elapsed_ms": 1000, "width": 2, "height": 2, "image_jpeg_b64": JPEG_B64})
-                        self.assertEqual(ws.receive_json()["type"], "frame.accepted")
-                        result = ws.receive_json()
-                        self.assertEqual((result["status"], result["hazard_level"], result["speech"]), ("unavailable", "unknown", None))
-                        ws.send_json({**envelope, "type": "session.stop", "seq": 2, "reason": "user_stop"})
-                        self.assertEqual(ws.receive_json()["state"], "ended")
+                    with self.assertRaises(WebSocketDenialResponse) as denied:
+                        with client.websocket_connect(f"/api/v2/assist-sessions/{session}/stream", headers=headers):
+                            pass
+                    self.assertEqual(denied.exception.status_code, 503)
+                    self.assertEqual(denied.exception.json()["error"]["code"], "MODEL_UNAVAILABLE")
             finally:
                 database.close()

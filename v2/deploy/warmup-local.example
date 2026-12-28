@@ -1,0 +1,7 @@
+# 预热使用合成灰图，不缓存测试图片的推理结论。每次进程启动/替换执行一次。
+EYEGUIDE_MODEL_WARMUP=true
+# 最多两个正向帧宽x高；应按目标采集尺寸配置，未覆盖尺寸仍须测量首帧。
+EYEGUIDE_MODEL_WARMUP_SHAPES=640x640,810x1080
+EYEGUIDE_MODEL_START_TIMEOUT_SECONDS=120
+# 默认结果有效期仍为 500ms；此处没有放宽 TTL。
+# /readyz 仅在实例有效且加载/预热完成后返回 200；否则 503。

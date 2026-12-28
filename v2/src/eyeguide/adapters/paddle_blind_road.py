@@ -7,12 +7,14 @@ import math
 import os
 from pathlib import Path
 import sys
+import time
 
 from PIL import Image
 
 from eyeguide.adapters.blind_road_geometry import observe_mask, restore_roi_mask
 from eyeguide.adapters.frame_validation import validate_jpeg
 from eyeguide.adapters.vision_pipeline import ModelInfo
+from eyeguide.runtime.inference_timing import mark
 
 
 @dataclass(frozen=True)
@@ -123,6 +125,7 @@ class PaddleBlindRoadSegmenter:
         return self._segment(image_bytes, detections)
 
     def _segment(self, image_bytes, detections):
+        started = time.perf_counter()
         if self._model is None:
             raise RuntimeError("盲道模型不可用")
         with Image.open(BytesIO(image_bytes)) as source:
@@ -133,11 +136,15 @@ class PaddleBlindRoadSegmenter:
         resized = self._cv2.resize(rgb[top:, :], (512, 512), interpolation=self._cv2.INTER_LINEAR)
         normalized = (resized.astype("float32") / 255.0 - self._mean) / self._std
         tensor = self._paddle.to_tensor(normalized.transpose(2, 0, 1)[None], dtype="float32")
+        mark("blind_preprocess_ms", started)
+        started = time.perf_counter()
         with self._paddle.no_grad():
             logits = self._model(tensor)[0]
             if tuple(logits.shape) != (1, 2, 512, 512):
                 raise ValueError("分割输出尺寸不匹配")
             probability = self._paddle.nn.functional.softmax(logits, axis=1)[0, 1].cpu().numpy()
+        mark("blind_inference_ms", started)
+        started = time.perf_counter()
         if not self._np.all(self._np.isfinite(probability)):
             raise ValueError("分割输出包含非有限值")
         accepted = probability >= self.config.min_confidence
@@ -152,3 +159,4 @@ class PaddleBlindRoadSegmenter:
                 include_mask=self.config.include_mask, detections=detections)
         finally:
             mask.close()
+            mark("blind_postprocess_ms", started)

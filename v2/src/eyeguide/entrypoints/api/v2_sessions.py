@@ -49,6 +49,7 @@ from eyeguide.contracts.models import (
 from eyeguide.domain.identity import IdentityError, InstanceOwnershipError, User, VerifiedIdentity
 from eyeguide.domain.session import FrameJob, FrameOutput
 from eyeguide.entrypoints.frame_presenter import frame_result_message
+from eyeguide.entrypoints.api.incoming_message import deny_model_unavailable
 from eyeguide.ports.identity import TokenVerifier
 from eyeguide.ports.clock import Clock
 from eyeguide.runtime.connection_lease import ConnectionLease, ConnectionPolicy
@@ -381,6 +382,11 @@ def build_v2_session_router(
             await websocket.close(code=1008)
             return
 
+        worker = session_manager.inference_worker
+        if worker is not None and not worker.is_ready:
+            worker.request_recovery()
+            await deny_model_unavailable(websocket, worker.detail)
+            return
         try:
             claim_id = slots.claim(session_id, user.user_id)
         except IdentityError:

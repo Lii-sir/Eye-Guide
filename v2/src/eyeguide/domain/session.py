@@ -140,6 +140,7 @@ class VisionResult:
     depth: DepthAssessment | None = None
     frame_size: tuple[int, int] | None = None
     risk: RiskAssessment | None = None
+    timings: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

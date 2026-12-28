@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import time
 from pathlib import Path
 import threading
 from io import BytesIO
@@ -10,6 +11,7 @@ from typing import Protocol
 
 from eyeguide.domain.risk_policy import direction_from_bbox
 from eyeguide.domain.session import BlindRoadAssessment, DepthAssessment, DetectedObject, VisionResult
+from eyeguide.runtime.inference_timing import capture, mark
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +59,7 @@ class CompositeVisionPipeline:
         max_concurrency: int = 2,
         acquire_timeout_s: float = 0.25,
         collect_evidence: bool = False,
+        warmup_shapes: tuple = (),
     ) -> None:
         self._obstacle = obstacle_detector
         self._depth = depth_estimator
@@ -64,6 +67,27 @@ class CompositeVisionPipeline:
         self._semaphore = threading.BoundedSemaphore(max(1, max_concurrency))
         self._acquire_timeout_s = acquire_timeout_s
         self._collect_evidence = collect_evidence
+        self._warmup_shapes = warmup_shapes
+
+    def warmup(self):
+        if not self._warmup_shapes:
+            return {}
+        from PIL import Image
+        result = {}
+        for width, height in self._warmup_shapes:
+            output = BytesIO()
+            with Image.new("RGB", (width, height), (112, 112, 112)) as image:
+                image.save(output, format="JPEG")
+            started = time.perf_counter()
+            observed = self.analyze(output.getvalue())
+            expected = {name for name, model in (("obstacles", self._obstacle), ("depth", self._depth),
+                        ("blind_road", self._blind_road)) if model is not None}
+            if (observed.status == "unavailable" or not all(observed.capabilities.get(name) for name in expected)
+                    or not all(model.model_info.available for model in
+                    (self._obstacle, self._depth, self._blind_road) if model is not None)):
+                raise RuntimeError("模型预热失败")
+            result[f"{width}x{height}_ms"] = round((time.perf_counter() - started) * 1000, 2)
+        return result
 
     def capabilities_snapshot(self) -> dict[str, bool]:
         return {
@@ -88,6 +112,13 @@ class CompositeVisionPipeline:
         ) if model is not None}
 
     def analyze(self, image_bytes: bytes) -> VisionResult:
+        started = time.perf_counter()
+        with capture() as timings:
+            result = self._analyze(image_bytes)
+            mark("pipeline_total_ms", started)
+            return replace(result, timings=dict(timings))
+
+    def _analyze(self, image_bytes: bytes) -> VisionResult:
         caps = self.capabilities_snapshot()
         versions = self.model_versions_snapshot()
         frame_size = None
@@ -246,6 +277,7 @@ class YoloObstacleDetector:
         return self._info
 
     def detect(self, image_bytes: bytes) -> list[DetectedObject]:
+        started = time.perf_counter()
         if not self._info.available or self._model is None or self._cv2 is None or self._np is None:
             raise RuntimeError("YOLO detector is not available")
         buf = self._np.frombuffer(image_bytes, dtype=self._np.uint8)
@@ -255,7 +287,9 @@ class YoloObstacleDetector:
         height, width = frame.shape[:2]
         if width <= 0 or height <= 0:
             raise ValueError("Invalid image dimensions")
+        mark("yolo_preprocess_ms", started)
 
+        started = time.perf_counter()
         result = self._model.predict(
             source=frame,
             conf=self._conf,
@@ -264,20 +298,24 @@ class YoloObstacleDetector:
             device=self._device,
             save=False,
         )[0]
+        # 一次取回全部框，代替每个框分别从 GPU 取坐标、置信度和类别。
+        rows = result.boxes.data.detach().cpu().numpy()
+        mark("yolo_inference_ms", started)
 
+        started = time.perf_counter()
         detections: list[DetectedObject] = []
         names = result.names
-        for box in result.boxes:
-            x1, y1, x2, y2 = [float(v) for v in box.xyxy[0].tolist()]
+        for row in rows:
+            x1, y1, x2, y2 = [float(v) for v in row[:4]]
             left = max(0.0, min(1.0, x1 / width))
             top = max(0.0, min(1.0, y1 / height))
             right = max(0.0, min(1.0, x2 / width))
             bottom = max(0.0, min(1.0, y2 / height))
             if left >= right or top >= bottom:
                 continue
-            cls_idx = int(box.cls[0].item())
+            cls_idx = int(row[-1])
             label = str(names.get(cls_idx, cls_idx)) if isinstance(names, dict) else str(names[cls_idx])
-            conf = max(0.0, min(1.0, float(box.conf[0].item())))
+            conf = max(0.0, min(1.0, float(row[-2])))
             bbox = (round(left, 4), round(top, 4), round(right, 4), round(bottom, 4))
             detections.append(
                 DetectedObject(
@@ -288,4 +326,5 @@ class YoloObstacleDetector:
                     distance_meters=None,
                 )
             )
+        mark("yolo_postprocess_ms", started)
         return detections

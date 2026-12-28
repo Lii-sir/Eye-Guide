@@ -5,6 +5,7 @@ from io import BytesIO
 import json
 import math
 import os
+import time
 from pathlib import Path
 
 from PIL import Image
@@ -13,6 +14,7 @@ from eyeguide.adapters.depth_geometry import depth_range_status, foot_region
 from eyeguide.adapters.frame_validation import validate_jpeg
 from eyeguide.adapters.vision_pipeline import ModelInfo
 from eyeguide.domain.session import DepthAssessment, RelativeDepthMap, RelativeDepthRegion
+from eyeguide.runtime.inference_timing import mark
 
 
 @dataclass(frozen=True)
@@ -84,6 +86,7 @@ class LocalDepthAnythingEstimator:
             self._info = ModelInfo(self._info.name, self.config.version, False, "load_failed:" + type(error).__name__)
 
     def estimate(self, image_bytes, detections) -> DepthAssessment:
+        started = time.perf_counter()
         if self._model is None:
             raise RuntimeError("深度模型不可用")
         with Image.open(BytesIO(image_bytes)) as image:
@@ -95,18 +98,25 @@ class LocalDepthAnythingEstimator:
         pixels = inputs["pixel_values"]
         if pixels.ndim != 4 or tuple(pixels.shape[:2]) != (1, 3) or any(size % 14 for size in pixels.shape[-2:]):
             raise ValueError("深度预处理尺寸不匹配")
+        if self.config.device.startswith("cuda:"):
+            self._torch.cuda.synchronize(self.config.device)
+        mark("depth_preprocess_ms", started)
+        started = time.perf_counter()
         with self._torch.inference_mode():
             predicted = self._model(**inputs).predicted_depth
             if predicted.ndim != 3 or predicted.shape[0] != 1:
                 raise ValueError("深度输出维度不匹配")
             restored = self._torch.nn.functional.interpolate(predicted.unsqueeze(1), size=(height, width),
                 mode="bicubic", align_corners=False)[0, 0].float().cpu().numpy()
+        mark("depth_inference_ms", started)
+        started = time.perf_counter()
         if restored.shape != (height, width):
             raise ValueError("深度图未对齐原图")
         finite = bool(self._np.isfinite(restored).all())
         low, high = (float(restored.min()), float(restored.max())) if finite else (0.0, 0.0)
         status = depth_range_status(low, high, finite)
         if status != "ok":
+            mark("depth_postprocess_ms", started)
             return DepthAssessment(status, width, height)
         relative = self._np.clip((restored - low) / (high - low), 0, 1).astype("<f4")
         regions = []
@@ -119,6 +129,7 @@ class LocalDepthAnythingEstimator:
             regions.append(RelativeDepthRegion(index, value))
         artifact = RelativeDepthMap(relative.tobytes(), width, height,
             int(pixels.shape[-1]), int(pixels.shape[-2])) if self.config.include_map else None
+        mark("depth_postprocess_ms", started)
         return DepthAssessment("ok", width, height, tuple(regions), artifact)
 
     def estimate_distances(self, image_bytes, detections):

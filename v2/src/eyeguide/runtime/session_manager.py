@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections import deque
 
 from eyeguide.ports.clock import Clock
 from eyeguide.ports.vision import SessionPostProcessor, VisionPipeline
@@ -28,6 +29,7 @@ class SessionManager:
         self._clock = clock
         self._generation = 0
         self._sessions: dict[int, SessionRuntime] = {}
+        self.frame_timings = deque(maxlen=64)
 
     def create(
         self,
@@ -55,6 +57,7 @@ class SessionManager:
             inference_worker=self.inference_worker,
             user_id=user_id or session_id,
             result_ttl_ms=result_ttl_ms,
+            timing_sink=self.frame_timings.append,
         )
         self._sessions[runtime.generation] = runtime
         return runtime

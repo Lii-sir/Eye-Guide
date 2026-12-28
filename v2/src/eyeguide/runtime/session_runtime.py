@@ -80,6 +80,7 @@ class SessionRuntime:
         inference_worker: FrameInference | None = None,
         user_id: str = "",
         result_ttl_ms: float | None = None,
+        timing_sink=None,
     ) -> None:
         self.session_id = session_id
         self.generation = generation
@@ -92,6 +93,7 @@ class SessionRuntime:
         self._user_id = user_id
         self._inference_key = f"{session_id}:{generation}"
         self._result_ttl_ms = result_ttl_ms
+        self._timing_sink = timing_sink
         self._post_processor = post_processor
         self._format_result = format_result or _default_format_result
         self._format_error = format_error or _default_format_error
@@ -171,6 +173,7 @@ class SessionRuntime:
                             continue
                         started = self._clock.monotonic()
                         result = await asyncio.to_thread(self._pipeline.analyze, job.image_bytes)
+                    model_done = self._clock.monotonic()
                     expired = (self._result_ttl_ms is not None and job.received_elapsed_ms is not None
                                and self._clock.monotonic() * 1000 - job.received_elapsed_ms > self._result_ttl_ms)
                     if expired and result.status == "ok":
@@ -180,6 +183,7 @@ class SessionRuntime:
                                          if result.depth is not None else None)
                     if self._post_processor is not None and self.state is SessionState.ACTIVE:
                         result = self._post_processor.process(job, result)
+                    fusion_done = self._clock.monotonic()
                 except InferenceStopped:
                     break
                 except Exception as exc:
@@ -202,7 +206,17 @@ class SessionRuntime:
                     sent_ts_ms=self._clock.wall_ms(),
                 )
                 try:
+                    send_started = self._clock.monotonic()
                     await self._send(self._format_result(output))
+                    if self._timing_sink is not None:
+                        ended = self._clock.monotonic()
+                        received = job.received_elapsed_ms / 1000 if job.received_elapsed_ms is not None else started
+                        self._timing_sink({"frame_id": job.frame_id, "status": result.status, **result.timings,
+                            "queue_ms": round(max(0, started-received)*1000, 3),
+                            "model_rpc_ms": round((model_done-started)*1000, 3),
+                            "fusion_ms": round((fusion_done-model_done)*1000, 3),
+                            "send_validation_ms": round((ended-send_started)*1000, 3),
+                            "server_total_ms": round((ended-received)*1000, 3)})
                 except Exception:
                     break
         finally:

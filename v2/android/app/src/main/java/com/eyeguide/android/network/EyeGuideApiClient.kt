@@ -91,7 +91,7 @@ class EyeGuideApiClient(
             else -> "HTTP_ERROR"
         }
         // 不把整段响应体、HTML、连接串或网络异常原文带进界面。
-        return ApiFailure(code, when (response.code) {
+        return ApiFailure(code, if (code == "MODEL_UNAVAILABLE") "感知模型尚未就绪或不可用，请检查服务加载和预热状态" else when (response.code) {
             401 -> "登录已失效，请更新访问令牌后重试"
             403 -> "账户或设备无访问权限，请检查配置"
             409 -> "先前会话不可用，需要重新建立会话"
