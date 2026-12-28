@@ -27,17 +27,14 @@ from eyeguide.application.session_lifetime import SessionLifetime
 from eyeguide.application.runtime_instance import RuntimeInstanceService
 from eyeguide.contracts.models import (
     ApiError,
-    BlindRoad,
     Capabilities,
     ClientMessage,
     CreateSession,
-    Detection,
     EndReason,
     ErrorMessage,
     FrameAccepted,
     FrameDropped,
     FrameMessage,
-    FrameResult,
     PingMessage,
     PongMessage,
     ReadyMessage,
@@ -45,13 +42,13 @@ from eyeguide.contracts.models import (
     SessionPage,
     SessionSummary,
     SessionView,
-    SpeechDirective,
     StopMessage,
     StopSession,
     StoppedMessage,
 )
 from eyeguide.domain.identity import IdentityError, InstanceOwnershipError, User, VerifiedIdentity
 from eyeguide.domain.session import FrameJob, FrameOutput
+from eyeguide.entrypoints.frame_presenter import frame_result_message
 from eyeguide.ports.identity import TokenVerifier
 from eyeguide.ports.clock import Clock
 from eyeguide.runtime.connection_lease import ConnectionLease, ConnectionPolicy
@@ -441,54 +438,7 @@ def build_v2_session_router(
                     await asyncio.wait_for(websocket.send_json(payload), policy.send_timeout_seconds)
 
         def format_result(output: FrameOutput) -> dict[str, Any]:
-            result = output.result
-            status = result.status if result.status in ("ok", "expired", "unavailable") else "unavailable"
-            hazard_level = "unknown" if status == "unavailable" else result.hazard_level
-            detections = [
-                Detection(
-                    label=item.label,
-                    confidence=item.confidence,
-                    bbox=item.bbox,
-                    distance_meters=item.distance_meters,
-                    direction=item.direction,  # type: ignore[arg-type]
-                )
-                for item in result.detections[:100]
-            ] if status == "ok" else []
-            blind_road = (
-                BlindRoad(
-                    status=result.blind_road.status,  # type: ignore[arg-type]
-                    direction=result.blind_road.direction,  # type: ignore[arg-type]
-                    blocked=result.blind_road.blocked,
-                )
-                if status == "ok"
-                else BlindRoad(status="unavailable", direction="unknown", blocked=None)
-            )
-            speech = (
-                SpeechDirective(
-                    code=result.speech.code,
-                    text=result.speech.text,
-                    priority=result.speech.priority,  # type: ignore[arg-type]
-                    dedup_key=result.speech.dedup_key,
-                )
-                if status == "ok" and result.speech is not None
-                else None
-            )
-            msg = FrameResult(
-                type="frame.result",
-                protocol_version="2.0",
-                session_id=session_id,
-                connection_id=connection_id,
-                seq=output.job.seq,
-                frame_id=UUID(output.job.frame_id),
-                captured_elapsed_ms=output.job.client_ts_ms,
-                status=status,  # type: ignore[arg-type]
-                server_processing_ms=output.infer_delay_ms,
-                hazard_level=hazard_level,  # type: ignore[arg-type]
-                detections=detections,
-                blind_road=blind_road,
-                speech=speech,
-            )
-            return msg.model_dump(mode="json")
+            return frame_result_message(output, session_id, connection_id).model_dump(mode="json")
 
         def format_error(job: FrameJob, exc: Exception) -> dict[str, Any]:
             msg = ErrorMessage(

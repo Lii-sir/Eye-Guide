@@ -1,0 +1,12 @@
+# 本仓库现有本地资源的开发配置；从 v2/ 启动，文件不会自动加载。
+# 只读引用 V1 权重，不复制、不训练、不下载；缺文件时明确不可用。
+EYEGUIDE_VISION_BACKEND=yolo
+EYEGUIDE_YOLO_WEIGHTS=../v1/weights/yolo26n.pt
+EYEGUIDE_MODEL_VERSION=sha256:9b09cc8bf347f0fc
+EYEGUIDE_MODEL_DEVICE=cpu
+EYEGUIDE_MODEL_CONFIDENCE=0.45
+EYEGUIDE_MODEL_IMAGE_SIZE=320
+# 实测权重 SHA-256:
+# 9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef
+# GPU 可用时显式指定 cuda:0；不自动切换设备。
+# 独立 V2 环境需要经授权安装 vision extra；本轮只读借用 V1 AI 解释器完成回放。
