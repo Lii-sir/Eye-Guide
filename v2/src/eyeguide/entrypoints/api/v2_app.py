@@ -75,10 +75,10 @@ def create_app(
             worker = ProcessVisionWorker(partial(build_worker_pipeline, vision), WorkerPolicy.from_environment(
                 max_sessions=(resource_limits or ResourceLimits()).max_connections,
                 max_frame_bytes=effective_limits.max_frame_bytes),
-                backend="real" if vision.backend in ("yolo", "blind-road") else "fake")
+                backend="real" if vision.backend in ("yolo", "blind-road", "depth") else "fake")
             session_manager = SessionManager(None, clock, inference_worker=worker,
                 post_processor_factory=(lambda: HazardPostProcessor(clock))
-                if vision.backend in ("yolo", "blind-road") else None)
+                if vision.backend in ("yolo", "blind-road", "depth") else None)
     manager = session_manager
     inference_worker = manager.inference_worker
     session_service = SessionService(clock)

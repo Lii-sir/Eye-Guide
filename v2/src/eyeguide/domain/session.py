@@ -60,6 +60,32 @@ class BlindRoadAssessment:
 
 
 @dataclass(frozen=True, slots=True)
+class RelativeDepthRegion:
+    detection_index: int
+    relative_depth: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class RelativeDepthMap:
+    """离线诊断使用的小端 float32 图内归一化值；不是米。"""
+
+    values: bytes
+    width: int
+    height: int
+    input_width: int | None = None
+    input_height: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DepthAssessment:
+    status: str = "unavailable"
+    width: int | None = None
+    height: int | None = None
+    regions: tuple[RelativeDepthRegion, ...] = ()
+    map: RelativeDepthMap | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class SpeechCandidate:
     """服务端生成的候选语音提醒；客户端播报前仍需做本地 TTL 与静音检查。"""
 
@@ -82,6 +108,7 @@ class VisionResult:
     detections: tuple[DetectedObject, ...] = ()
     blind_road: BlindRoadAssessment = field(default_factory=BlindRoadAssessment)
     speech: SpeechCandidate | None = None
+    depth: DepthAssessment | None = None
 
 
 @dataclass(frozen=True, slots=True)

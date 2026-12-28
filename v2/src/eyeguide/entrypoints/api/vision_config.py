@@ -7,6 +7,7 @@ import os
 from eyeguide.adapters.fake import FakeVisionPipeline
 from eyeguide.adapters.vision_pipeline import CompositeVisionPipeline, YoloObstacleDetector
 from eyeguide.adapters.paddle_blind_road import BlindRoadConfig, PaddleBlindRoadSegmenter
+from eyeguide.adapters.depth_anything import DepthConfig, LocalDepthAnythingEstimator
 
 
 @dataclass(frozen=True)
@@ -18,16 +19,19 @@ class VisionConfig:
     confidence: float = 0.45
     image_size: int = 320
     blind_road: BlindRoadConfig | None = None
+    depth: DepthConfig | None = None
 
     def __post_init__(self):
-        if self.backend not in ("fake", "process-fake", "yolo", "blind-road"):
-            raise ValueError("感知后端必须为 fake、process-fake、yolo 或 blind-road")
+        if self.backend not in ("fake", "process-fake", "yolo", "blind-road", "depth"):
+            raise ValueError("感知后端必须为 fake、process-fake、yolo、blind-road 或 depth")
         if self.backend == "yolo" and not self.weights:
             raise ValueError("yolo 模式必须显式配置本地权重路径，不回退 Fake")
         if self.backend == "blind-road" and self.blind_road is None:
             raise ValueError("blind-road 模式必须显式配置分割模型")
-        if self.blind_road is not None and self.backend in ("fake", "process-fake"):
-            raise ValueError("Fake 模式不能混入真实分割模型，请明确选择真实后端")
+        if self.backend == "depth" and self.depth is None:
+            raise ValueError("depth 模式必须显式配置本地深度模型")
+        if (self.blind_road is not None or self.depth is not None) and self.backend in ("fake", "process-fake"):
+            raise ValueError("Fake 模式不能混入真实模型，请明确选择真实后端")
         valid_device = self.device in ("cpu", "mps") or (
             self.device.startswith("cuda:") and self.device[5:].isdigit())
         if (not valid_device or not math.isfinite(self.confidence) or not 0 < self.confidence <= 1
@@ -36,6 +40,12 @@ class VisionConfig:
 
     @classmethod
     def from_environment(cls):
+        depth_enabled = os.environ.get("EYEGUIDE_DEPTH_ENABLED", "false").lower()
+        if depth_enabled not in ("true", "false"):
+            raise ValueError("EYEGUIDE_DEPTH_ENABLED 必须为 true 或 false")
+        depth = DepthConfig(os.environ.get("EYEGUIDE_DEPTH_MODEL_DIR", ""),
+            device=os.environ.get("EYEGUIDE_DEPTH_DEVICE", "cpu"),
+            version=os.environ.get("EYEGUIDE_DEPTH_VERSION", "unversioned")) if depth_enabled == "true" else None
         enabled = os.environ.get("EYEGUIDE_BLIND_ROAD_ENABLED", "false").lower()
         if enabled not in ("true", "false"):
             raise ValueError("EYEGUIDE_BLIND_ROAD_ENABLED 必须为 true 或 false")
@@ -56,7 +66,7 @@ class VisionConfig:
                    os.environ.get("EYEGUIDE_MODEL_DEVICE", "cpu"),
                    os.environ.get("EYEGUIDE_MODEL_VERSION", "unversioned"),
                    float(os.environ.get("EYEGUIDE_MODEL_CONFIDENCE", "0.45")),
-                   int(os.environ.get("EYEGUIDE_MODEL_IMAGE_SIZE", "320")), blind_road)
+                   int(os.environ.get("EYEGUIDE_MODEL_IMAGE_SIZE", "320")), blind_road, depth)
 
 
 def build_worker_pipeline(config: VisionConfig):
@@ -66,4 +76,6 @@ def build_worker_pipeline(config: VisionConfig):
     obstacle = YoloObstacleDetector(config.weights, version=config.version, device=config.device,
         confidence_threshold=config.confidence, imgsz=config.image_size) if config.backend == "yolo" else None
     blind_road = PaddleBlindRoadSegmenter(config.blind_road) if config.blind_road is not None else None
-    return CompositeVisionPipeline(obstacle_detector=obstacle, blind_road_segmenter=blind_road, max_concurrency=1)
+    depth = LocalDepthAnythingEstimator(config.depth) if config.depth is not None else None
+    return CompositeVisionPipeline(obstacle_detector=obstacle, depth_estimator=depth,
+                                   blind_road_segmenter=blind_road, max_concurrency=1)

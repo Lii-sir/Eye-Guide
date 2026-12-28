@@ -8,7 +8,7 @@ import threading
 from typing import Protocol
 
 from eyeguide.domain.risk_policy import direction_from_bbox
-from eyeguide.domain.session import BlindRoadAssessment, DetectedObject, VisionResult
+from eyeguide.domain.session import BlindRoadAssessment, DepthAssessment, DetectedObject, VisionResult
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +29,8 @@ class ObstacleDetector(Protocol):
 class DepthEstimator(Protocol):
     @property
     def model_info(self) -> ModelInfo: ...
+
+    def estimate(self, image_bytes: bytes, detections: list[DetectedObject]) -> DepthAssessment: ...
 
     def estimate_distances(
         self, image_bytes: bytes, detections: list[DetectedObject]
@@ -86,7 +88,7 @@ class CompositeVisionPipeline:
         caps = self.capabilities_snapshot()
         versions = self.model_versions_snapshot()
 
-        if not caps["obstacles"] and not caps["blind_road"]:
+        if not any(caps.values()):
             return VisionResult(
                 hazard_level="unknown",
                 hazard_summary="感知模型均不可用",
@@ -94,6 +96,7 @@ class CompositeVisionPipeline:
                 capabilities=caps,
                 model_versions=versions,
                 source="cloud",
+                depth=DepthAssessment() if self._depth is not None else None,
             )
 
         acquired = self._semaphore.acquire(timeout=self._acquire_timeout_s)
@@ -105,6 +108,7 @@ class CompositeVisionPipeline:
                 capabilities=caps,
                 model_versions=versions,
                 source="cloud",
+                depth=DepthAssessment() if self._depth is not None else None,
             )
 
         try:
@@ -117,9 +121,14 @@ class CompositeVisionPipeline:
                 except Exception:
                     runtime_caps["obstacles"] = False
 
-            if self._depth is not None and runtime_caps["depth"] and detections:
+            depth = DepthAssessment() if self._depth is not None else None
+            if self._depth is not None and runtime_caps["depth"]:
                 try:
-                    detections = self._depth.estimate_distances(image_bytes, detections)
+                    if hasattr(self._depth, "estimate"):
+                        depth = self._depth.estimate(image_bytes, detections)
+                        runtime_caps["depth"] = depth.status != "unavailable"
+                    elif detections:
+                        detections = self._depth.estimate_distances(image_bytes, detections)
                 except Exception:
                     runtime_caps["depth"] = False
 
@@ -131,7 +140,7 @@ class CompositeVisionPipeline:
                     runtime_caps["blind_road"] = False
                     blind_road = BlindRoadAssessment(status="unavailable", direction="unknown", blocked=None)
 
-            if not runtime_caps["obstacles"] and not runtime_caps["blind_road"]:
+            if not any(runtime_caps.values()):
                 return VisionResult(
                     hazard_level="unknown",
                     hazard_summary="感知模型执行失败",
@@ -139,6 +148,7 @@ class CompositeVisionPipeline:
                     capabilities=runtime_caps,
                     model_versions=versions,
                     source="cloud",
+                    depth=depth,
                 )
 
             return VisionResult(
@@ -150,6 +160,7 @@ class CompositeVisionPipeline:
                 source="cloud",
                 detections=tuple(detections),
                 blind_road=blind_road,
+                depth=depth,
             )
         finally:
             self._semaphore.release()

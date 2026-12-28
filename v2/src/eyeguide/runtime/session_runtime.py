@@ -175,7 +175,9 @@ class SessionRuntime:
                                and self._clock.monotonic() * 1000 - job.received_elapsed_ms > self._result_ttl_ms)
                     if expired and result.status == "ok":
                         result = replace(result, status="expired", hazard_level="unknown", detections=(),
-                                         blind_road=BlindRoadAssessment(), speech=None)
+                                         blind_road=BlindRoadAssessment(), speech=None,
+                                         depth=replace(result.depth, status="unknown", regions=(), map=None)
+                                         if result.depth is not None else None)
                     elif self._post_processor is not None and self.state is SessionState.ACTIVE:
                         result = self._post_processor.process(job, result)
                 except InferenceStopped:

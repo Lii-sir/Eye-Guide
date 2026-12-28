@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from eyeguide.domain.session import (
     BlindRoadAssessment,
+    DepthAssessment,
     DetectedObject,
     FrameJob,
     SpeechCandidate,
@@ -81,6 +82,8 @@ class HazardPostProcessor:
                 detections=(),
                 blind_road=BlindRoadAssessment(status="unavailable", direction="unknown", blocked=None),
                 speech=None,
+                depth=(DepthAssessment("unavailable" if raw_result.status == "unavailable" else "unknown",
+                        raw_result.depth.width, raw_result.depth.height) if raw_result.depth is not None else None),
             )
 
         # 未检出已知目标不能证明道路可通行，缺失或未知区域保持 unknown。
@@ -111,6 +114,7 @@ class HazardPostProcessor:
             detections=raw_result.detections,
             blind_road=blind_road,
             speech=speech,
+            depth=raw_result.depth,
         )
 
     @staticmethod

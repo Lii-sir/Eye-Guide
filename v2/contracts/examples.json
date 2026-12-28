@@ -285,6 +285,53 @@
       "seq": 1,
       "session_id": "00000000-0000-0000-0000-000000000003",
       "type": "error"
+    },
+    {
+      "blind_road": {
+        "blocked": null,
+        "direction": "unknown",
+        "status": "unavailable"
+      },
+      "captured_elapsed_ms": 1000.0,
+      "connection_id": "00000000-0000-0000-0000-000000000004",
+      "depth": {
+        "height": 2,
+        "metric_validated": false,
+        "nearer_is_lower": true,
+        "normalization": "per_frame_minmax",
+        "regions": [
+          {
+            "detection_index": 0,
+            "relative_depth": 0.25
+          }
+        ],
+        "representation": "relative",
+        "status": "ok",
+        "width": 2
+      },
+      "detections": [
+        {
+          "bbox": [
+            0.2,
+            0.1,
+            0.8,
+            0.9
+          ],
+          "confidence": 0.9,
+          "direction": "center",
+          "distance_meters": null,
+          "label": "person"
+        }
+      ],
+      "frame_id": "00000000-0000-0000-0000-000000000005",
+      "hazard_level": "high",
+      "protocol_version": "2.0",
+      "seq": 1,
+      "server_processing_ms": 80.0,
+      "session_id": "00000000-0000-0000-0000-000000000003",
+      "speech": null,
+      "status": "ok",
+      "type": "frame.result"
     }
   ]
 }

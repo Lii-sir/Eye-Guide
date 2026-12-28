@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Annotated, Literal, Union
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel, model_serializer, model_validator
 
 
 ProtocolVersion = Literal["2.0"]
@@ -253,6 +253,40 @@ class SpeechDirective(ContractModel):
     dedup_key: str = Field(min_length=1, max_length=128)
 
 
+class RelativeDepthRegion(ContractModel):
+    detection_index: int = Field(ge=0, le=99)
+    relative_depth: float | None = Field(default=None, ge=0, le=1)
+
+
+class DepthObservation(ContractModel):
+    """仅在同一帧内比较；近为小值，不是米，也不能跨帧当作同一刻度。"""
+
+    model_config = ConfigDict(json_schema_extra={
+        "if": {"properties": {"status": {"const": "ok"}}},
+        "then": {"required": ["width", "height"], "properties": {"width": {"type": "integer"}, "height": {"type": "integer"}}},
+        "else": {"properties": {"regions": {"maxItems": 0}}},
+    })
+
+    status: Literal["ok", "unknown", "unavailable"]
+    representation: Literal["relative"] = "relative"
+    normalization: Literal["per_frame_minmax"] = "per_frame_minmax"
+    nearer_is_lower: Literal[True] = True
+    metric_validated: Literal[False] = False
+    width: int | None = Field(default=None, gt=0, le=1920)
+    height: int | None = Field(default=None, gt=0, le=1080)
+    regions: list[RelativeDepthRegion] = Field(default_factory=list, max_length=100)
+
+    @model_validator(mode="after")
+    def validate_relative(self):
+        if self.status == "ok" and (self.width is None or self.height is None):
+            raise ValueError("valid depth needs frame dimensions")
+        if self.status != "ok" and self.regions:
+            raise ValueError("unknown depth cannot report region values")
+        if len({region.detection_index for region in self.regions}) != len(self.regions):
+            raise ValueError("depth region indices must be unique")
+        return self
+
+
 class FrameResult(MessageEnvelope):
     # 关键规则既写入 JSON Schema，也由下面的 Python 校验器保证，便于两端一致验证。
     model_config = ConfigDict(json_schema_extra={
@@ -264,6 +298,13 @@ class FrameResult(MessageEnvelope):
             {
                 "if": {"properties": {"status": {"const": "unavailable"}}},
                 "then": {"properties": {"hazard_level": {"const": "unknown"}}},
+            },
+            {
+                "if": {"properties": {"status": {"enum": ["expired", "unavailable"]}}},
+                "then": {"properties": {"depth": {"anyOf": [
+                    {"type": "null"},
+                    {"type": "object", "properties": {"status": {"enum": ["unknown", "unavailable"]}}},
+                ]}}},
             },
         ],
     })
@@ -277,6 +318,15 @@ class FrameResult(MessageEnvelope):
     detections: list[Detection] = Field(max_length=100)
     blind_road: BlindRoad
     speech: SpeechDirective | None = None
+    depth: DepthObservation | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize_optional_depth(self, handler):
+        data = handler(self)
+        # 未启用深度时保持既有 YOLO/盲道 JSON，不添加新的空字段。
+        if self.depth is None:
+            data.pop("depth", None)
+        return data
 
     @model_validator(mode="after")
     def validate_speech(self) -> FrameResult:
@@ -285,6 +335,11 @@ class FrameResult(MessageEnvelope):
             raise ValueError("invalid or expired results cannot request speech")
         if self.status == "unavailable" and self.hazard_level != "unknown":
             raise ValueError("unavailable analysis cannot claim a hazard assessment")
+        if self.depth is not None:
+            if self.status != "ok" and self.depth.status == "ok":
+                raise ValueError("expired or unavailable frame cannot report valid depth")
+            if any(region.detection_index >= len(self.detections) for region in self.depth.regions):
+                raise ValueError("relative depth must refer to a detection in this frame")
         return self
 
 

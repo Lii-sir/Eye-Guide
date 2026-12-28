@@ -10,7 +10,7 @@ import multiprocessing
 import os
 from uuid import uuid4
 
-from eyeguide.domain.session import FrameJob, VisionResult
+from eyeguide.domain.session import DepthAssessment, FrameJob, VisionResult
 from eyeguide.ports.inference import InferenceStopped
 
 
@@ -225,7 +225,7 @@ class ProcessVisionWorker:
         _, caps, versions, details = message
         self._caps = {name: bool(caps.get(name, False)) for name in CAPABILITIES}
         self._versions = {**versions, "backend": self.backend}
-        perception_available = self._caps["obstacles"] or self._caps["blind_road"]
+        perception_available = any(self._caps.values())
         self.detail = "ready" if self.backend == "fake" or perception_available else "models_unavailable"
         if self.detail != "ready":
             logger.warning("感知模型不可用：%s", details)
@@ -250,7 +250,8 @@ class ProcessVisionWorker:
 
     def _unavailable(self):
         return VisionResult("unknown", "实时感知不可用", status="unavailable",
-                            capabilities=self.capabilities_snapshot(), model_versions=self.model_versions_snapshot())
+                            capabilities=self.capabilities_snapshot(), model_versions=self.model_versions_snapshot(),
+                            depth=DepthAssessment() if "depth" in self._versions else None)
 
     async def infer(self, key: str, job: FrameJob) -> VisionResult:
         if self._current_key != key:

@@ -191,6 +191,26 @@ data class FrameResultMessage(
     val detections: List<Detection> = emptyList(),
     @SerialName("blind_road") val blindRoad: BlindRoad,
     val speech: SpeechDirective? = null,
+    val depth: DepthObservation? = null,
+)
+
+// 相对值仅供同帧比较，不替代 distance_meters，不参与现有语音/风险阈值。
+@Serializable
+data class RelativeDepthRegion(
+    @SerialName("detection_index") val detectionIndex: Int,
+    @SerialName("relative_depth") val relativeDepth: Double? = null,
+)
+
+@Serializable
+data class DepthObservation(
+    val status: String,
+    val representation: String = "relative",
+    val normalization: String = "per_frame_minmax",
+    @SerialName("nearer_is_lower") val nearerIsLower: Boolean = true,
+    @SerialName("metric_validated") val metricValidated: Boolean = false,
+    val width: Int? = null,
+    val height: Int? = null,
+    val regions: List<RelativeDepthRegion> = emptyList(),
 )
 
 @Serializable

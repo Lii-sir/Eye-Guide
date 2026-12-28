@@ -49,6 +49,12 @@ def build_examples() -> dict:
     expired.update(status="expired", speech=None)
     unavailable = deepcopy(result)
     unavailable.update(status="unavailable", speech=None, hazard_level="unknown", detections=[])
+    relative_depth = deepcopy(result)
+    relative_depth.update(speech=None, depth={
+        "status": "ok", "representation": "relative", "normalization": "per_frame_minmax",
+        "nearer_is_lower": True, "metric_validated": False, "width": 2, "height": 2,
+        "regions": [{"detection_index": 0, "relative_depth": .25}],
+    })
     return {
         "http_models": [
             {"model": "UserView", "value": {"user_id": user_id, "state": "active"}},
@@ -84,5 +90,6 @@ def build_examples() -> dict:
             {**envelope, "type": "pong", "nonce": request_id, "seq": 2, "server_time": "2026-10-28T00:00:00Z"},
             {**envelope, "type": "session.stopped", "state": "ended", "seq": 3},
             {**envelope, "type": "error", "error": error},
+            relative_depth,
         ],
     }

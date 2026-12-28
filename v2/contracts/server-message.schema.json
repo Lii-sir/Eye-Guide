@@ -145,6 +145,114 @@
       "title": "Capabilities",
       "type": "object"
     },
+    "DepthObservation": {
+      "additionalProperties": false,
+      "description": "仅在同一帧内比较；近为小值，不是米，也不能跨帧当作同一刻度。",
+      "else": {
+        "properties": {
+          "regions": {
+            "maxItems": 0
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "status": {
+            "const": "ok"
+          }
+        }
+      },
+      "properties": {
+        "height": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 1080,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "metric_validated": {
+          "const": false,
+          "default": false,
+          "title": "Metric Validated",
+          "type": "boolean"
+        },
+        "nearer_is_lower": {
+          "const": true,
+          "default": true,
+          "title": "Nearer Is Lower",
+          "type": "boolean"
+        },
+        "normalization": {
+          "const": "per_frame_minmax",
+          "default": "per_frame_minmax",
+          "title": "Normalization",
+          "type": "string"
+        },
+        "regions": {
+          "items": {
+            "$ref": "#/$defs/RelativeDepthRegion"
+          },
+          "maxItems": 100,
+          "title": "Regions",
+          "type": "array"
+        },
+        "representation": {
+          "const": "relative",
+          "default": "relative",
+          "title": "Representation",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "unknown",
+            "unavailable"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 1920,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "then": {
+        "properties": {
+          "height": {
+            "type": "integer"
+          },
+          "width": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "width",
+          "height"
+        ]
+      },
+      "title": "DepthObservation",
+      "type": "object"
+    },
     "Detection": {
       "additionalProperties": false,
       "properties": {
@@ -430,6 +538,40 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "expired",
+                  "unavailable"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "depth": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "properties": {
+                      "status": {
+                        "enum": [
+                          "unknown",
+                          "unavailable"
+                        ]
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          }
         }
       ],
       "properties": {
@@ -445,6 +587,17 @@
           "format": "uuid",
           "title": "Connection Id",
           "type": "string"
+        },
+        "depth": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DepthObservation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "detections": {
           "items": {
@@ -631,6 +784,36 @@
         "capabilities"
       ],
       "title": "ReadyMessage",
+      "type": "object"
+    },
+    "RelativeDepthRegion": {
+      "additionalProperties": false,
+      "properties": {
+        "detection_index": {
+          "maximum": 99,
+          "minimum": 0,
+          "title": "Detection Index",
+          "type": "integer"
+        },
+        "relative_depth": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Relative Depth"
+        }
+      },
+      "required": [
+        "detection_index"
+      ],
+      "title": "RelativeDepthRegion",
       "type": "object"
     },
     "SessionLimits": {
