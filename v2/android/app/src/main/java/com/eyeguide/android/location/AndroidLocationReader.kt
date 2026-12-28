@@ -14,7 +14,7 @@ import androidx.core.location.LocationListenerCompat
 import androidx.core.location.LocationManagerCompat
 import androidx.core.location.LocationRequestCompat
 
-/** 仅前台主动刷新，最多18秒；原生系统定位不依赖地图供应商或Google Play服务。 */
+/** 前台单次请求，最多18秒；由明确选择的定位推进复用，不依赖地图SDK或Google Play。 */
 class AndroidLocationReader(context: Context) : LocationPort {
     private val context = context.applicationContext
     private val manager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager

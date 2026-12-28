@@ -124,7 +124,8 @@ class MainActivity : ComponentActivity() {
                         onReplan = navigation::replan, onCancel = { navigation.cancel() },
                         onBack = { locationAfterPermission = false; navigation.leave(); showNavigation = false },
                         onStopAll = { stopAll(); showNavigation = false },
-                        onStartAssist = { requestCameraAndStart() }, onMute = controller::toggleMute)
+                        onStartAssist = { requestCameraAndStart() }, onMute = controller::toggleMute,
+                        onAutomatic = { navigation.chooseAutomatic(it, acknowledged = it) })
                 } else {
 
                 EyeGuideScreen(

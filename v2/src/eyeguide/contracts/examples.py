@@ -105,6 +105,11 @@ def build_examples() -> dict:
                                                 "detail": "disabled", "progress_mode": "manual"}},
         {"model": "PlaceSearch", "value": {"keywords": "演示目的地", "city": "北京市"}},
         {"model": "RouteRevision", "value": {"expected_revision": 0}},
+        {"model": "AutomaticProgressChoice", "value": {"expected_revision": 1, "enabled": True,
+            "data_use_acknowledged": True}},
+        {"model": "ProgressFix", "value": {"expected_revision": 2, "sequence": 1,
+            "point": {"longitude": 0, "latitude": 0, "coordinate_system": "wgs84"},
+            "observed_at": "2026-01-01T00:00:00Z", "accuracy_meters": 1}},
         {"model": "PlanWalkingRoute", "value": {"device_id": device_id,
             "origin": {"label": "演示起点", "source": "manual", "point": {
                 "longitude": 116.4, "latitude": 39.9, "coordinate_system": "gcj02"}},

@@ -6,7 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Query
 
 from eyeguide.contracts.navigation import (CurrentNavigation, MapPlace, NavigationStatus, NavigationView,
-    PlaceResults, PlaceSearch, PlanWalkingRoute, RouteRevision)
+    PlaceResults, PlaceSearch, PlanWalkingRoute, RouteRevision, AutomaticProgressChoice, ProgressFix, ProgressUpdate)
 from eyeguide.domain.identity import IdentityError, VerifiedIdentity
 
 
@@ -83,5 +83,15 @@ def build_navigation_router(navigation, identity_service, current_identity, inst
     @router.post("/routes/{route_id}/end", response_model=NavigationView)
     def end(route_id: UUID, identity: VerifiedIdentity = Depends(current_identity)):
         return action(route_id, None, identity, "end")
+
+    @router.post("/routes/{route_id}/automatic-progress", response_model=NavigationView)
+    def automatic_progress(route_id: UUID, body: AutomaticProgressChoice, identity: VerifiedIdentity = Depends(current_identity)):
+        user, _ = owned(identity, route_id)
+        return navigation.view(navigation.choose_automatic(user.user_id, route_id, body))
+
+    @router.post("/routes/{route_id}/position", response_model=ProgressUpdate)
+    def position(route_id: UUID, body: ProgressFix, identity: VerifiedIdentity = Depends(current_identity)):
+        user, _ = owned(identity, route_id)
+        return navigation.observe_progress(user.user_id, route_id, body)
 
     return router

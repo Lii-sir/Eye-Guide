@@ -54,6 +54,8 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual(len(places), 1)
         self.assertEqual(route.origin, GeoPoint(116.006, 39.004))
         self.assertEqual(route.steps[0].target, route.destination)
+        self.assertEqual(len(route.steps[0].polyline), 2)
+        self.assertFalse(route.progress_context_complete)
         self.assertEqual(route.steps[0].road, "")
         parameters = parse_qs(urlsplit(calls[2].args[0]).query)
         self.assertEqual(parameters["origin"], ["116.006000,39.004000"])

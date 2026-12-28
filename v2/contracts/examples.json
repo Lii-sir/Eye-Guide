@@ -148,6 +148,28 @@
       }
     },
     {
+      "model": "AutomaticProgressChoice",
+      "value": {
+        "data_use_acknowledged": true,
+        "enabled": true,
+        "expected_revision": 1
+      }
+    },
+    {
+      "model": "ProgressFix",
+      "value": {
+        "accuracy_meters": 1,
+        "expected_revision": 2,
+        "observed_at": "2026-01-01T00:00:00Z",
+        "point": {
+          "coordinate_system": "wgs84",
+          "latitude": 0,
+          "longitude": 0
+        },
+        "sequence": 1
+      }
+    },
+    {
       "model": "PlanWalkingRoute",
       "value": {
         "destination": {

@@ -19,6 +19,7 @@ HTTP_MODELS = (
     models.StopSession, models.ErrorResponse,
     nav.NavigationStatus, nav.PlaceSearch, nav.PlaceResults, nav.PlanWalkingRoute,
     nav.RouteRevision, nav.NavigationView, nav.CurrentNavigation,
+    nav.AutomaticProgressChoice, nav.ProgressFix, nav.ProgressUpdate,
 )
 CONTRACT_DIR = Path(__file__).resolve().parents[3] / "contracts"
 
@@ -48,6 +49,8 @@ def build_openapi() -> dict:
         ("post", "/api/v2/navigation/routes/{route_id}/advance", nav.RouteRevision, nav.NavigationView, 200),
         ("post", "/api/v2/navigation/routes/{route_id}/repeat", nav.RouteRevision, nav.NavigationView, 200),
         ("post", "/api/v2/navigation/routes/{route_id}/end", None, nav.NavigationView, 200),
+        ("post", "/api/v2/navigation/routes/{route_id}/automatic-progress", nav.AutomaticProgressChoice, nav.NavigationView, 200),
+        ("post", "/api/v2/navigation/routes/{route_id}/position", nav.ProgressFix, nav.ProgressUpdate, 200),
     )
     paths: dict = {}
     for method, path, request_model, response_model, status_code in operations:

@@ -20,6 +20,12 @@ import kotlinx.serialization.Serializable
 @Serializable data class PlanWalkingRoute(@SerialName("device_id") val deviceId: String,
     val origin: RouteOrigin, val destination: MapPlace)
 @Serializable data class RouteRevision(@SerialName("expected_revision") val expectedRevision: Int)
+@Serializable data class AutomaticProgressChoice(@SerialName("expected_revision") val expectedRevision: Int,
+    val enabled: Boolean, @SerialName("data_use_acknowledged") val dataUseAcknowledged: Boolean = false)
+@Serializable data class ProgressFix(@SerialName("expected_revision") val expectedRevision: Int,
+    val sequence: Long, val point: Coordinate, @SerialName("observed_at") val observedAt: String,
+    @SerialName("accuracy_meters") val accuracyMeters: Double)
+@Serializable data class ProgressUpdate(val route: NavigationView, val advanced: Boolean, val reason: String)
 @Serializable data class WalkingStepView(val instruction: String,
     @SerialName("distance_meters") val distanceMeters: Double, val road: String,
     val target: Coordinate? = null)
@@ -36,5 +42,7 @@ import kotlinx.serialization.Serializable
     @SerialName("expires_at") val expiresAt: String,
     @SerialName("progress_mode") val progressMode: String = "manual",
     @SerialName("speech_priority") val speechPriority: String = "normal",
-    @SerialName("accessibility_verified") val accessibilityVerified: Boolean = false)
+    @SerialName("accessibility_verified") val accessibilityVerified: Boolean = false,
+    @SerialName("automatic_progress_available") val automaticProgressAvailable: Boolean = false,
+    @SerialName("automatic_progress_blocker") val automaticProgressBlocker: String? = null)
 @Serializable data class CurrentNavigation(val route: NavigationView? = null)

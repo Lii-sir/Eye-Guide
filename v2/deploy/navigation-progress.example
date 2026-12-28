@@ -1,0 +1,45 @@
+# P5可选保守定位推进；手动默认为可靠退路，不自动判断安全到达。
+# 当前高德/Demo适配不具备可靠WGS84路线+相邻道路匹配上下文，因此返回不可用。
+# 不能靠配置开关、改坐标系标签或打开progress_context_complete来绕过这一缺口。
+# 本轮仅使用纯合成坐标验证服务端/共享Kotlin；没有真实高德调用或个人位置。
+#
+# WalkingMap返回的WalkingRoute扩展：
+# - 原始步骤polyline（显式坐标系，每步最多256点、整条最多4096点）。
+# - progress_context_complete默认false；只有适配器确实提供可靠同系几何及相关道路上下文时可置true。
+# - ambiguous_paths可包含相关岔路/平行道路（最多16条，每条2..128点），用于拒绝歧义。
+# 自动评估目前只支持WGS84局部路线；其他坐标系仍可手动导航。
+# 高德保留GCJ02步骤折线，缺/超界几何回退手动，不抽稀伪造精度。
+# 官方坐标转换是非高德坐标->高德坐标，不用其猜测反向转换，不逐点外发定位：
+# https://lbs.amap.com/api/webservice/guide/api/convert
+#
+# 已鉴权API，归属/有效设备/expected_revision必须匹配：
+# POST /api/v2/navigation/routes/{route_id}/automatic-progress
+# {"expected_revision":1,"enabled":true,"data_use_acknowledged":true}
+# 返回新的NavigationView；选择会递增版本并清空旧证据。enabled=false可切回手动。
+# POST /api/v2/navigation/routes/{route_id}/position
+# {"expected_revision":2,"sequence":1,"point":{"longitude":0,"latitude":0,"coordinate_system":"wgs84"},"observed_at":"2026-01-01T00:00:00Z","accuracy_meters":1}
+# 上述为过期合成格式示例，不能作为当前定位；客户端必须传实际采集时间。
+# 返回{route,advanced,reason}。只在advanced=true的新版本播报一次，其他结果不重复读指令。
+# 手动advance也会关闭自动模式；repeat不推进；/end取消路线并清空定位证据。
+#
+# 评估门槛是未经实地标定的保守工程规则，不是精度/安全承诺：
+# 最新5秒内（最多未来1秒），精度0<accuracy<=4米；序号/采集时间严格递增；
+# 每2秒至多评估一次，3个连续点间隔2..6秒、跨度4..12秒；方向/进度一致。
+# 当前与下一步几何连续，无回折/交叉多投影、相关道路歧义或偏航；
+# 先在当前段末端内侧，再进入下一段至少8米+误差才推进一项。最后一步始终手动。
+# 不可靠、断网、版本冲突、退出/停止：本机暂停，旧候选语音作废，手动/同步/重规划可用。
+# 同步/重新打开不会自动恢复采集，须再次明确选择。定位不可靠时不重试/补发轨迹。
+#
+# 数据边界：仅用户明确同意、前台且已授权后才短时采集，最多每2秒发一份新定位到自身服务器。
+# 服务器只保留当前窗口最多3个投影观测（时间/进度/精度）及防重放元数据；不存原始坐标轨迹、不入库/日志。
+# API不调用地图服务、不增加地图配额消耗；定位与相机/感知独立，紧急感知语音始终优先。
+# 结束/撤销/过期/进程关闭清除窗口；无新定位不会自行推进。
+#
+# 从项目根目录可复现，无需SDK/Key/个人定位：
+# $env:PYTHONPATH=(Resolve-Path v2/src).Path
+# .\v2\.venv\Scripts\python.exe -B -m unittest discover -s v2/tests -p test_navigation_progress.py -v
+# 共享Kotlin离线编译与小范围验证（v2/android目录；JDK换为已有JDK17+）：
+# $env:JAVA_HOME='D:/PyCharm 2025.2.4/jbr'
+# $env:GRADLE_USER_HOME=(Resolve-Path .gradle-local).Path
+# .\gradlew.bat -p core-check test --tests '*AutomaticProgressTest' --offline --no-daemon --console=plain
+# APK/Compose/系统定位/TTS平台壳和真机仍待SDK许可与实机验收；本轮不安装SDK或接受许可。

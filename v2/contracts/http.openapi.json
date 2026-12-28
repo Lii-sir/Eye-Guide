@@ -54,6 +54,31 @@
         "title": "ApiError",
         "type": "object"
       },
+      "AutomaticProgressChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "data_use_acknowledged": {
+            "default": false,
+            "title": "Data Use Acknowledged",
+            "type": "boolean"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "title": "Expected Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "enabled"
+        ],
+        "title": "AutomaticProgressChoice",
+        "type": "object"
+      },
       "Coordinate": {
         "additionalProperties": false,
         "properties": {
@@ -170,35 +195,6 @@
         "title": "ErrorResponse",
         "type": "object"
       },
-      "GcjCoordinate": {
-        "additionalProperties": false,
-        "properties": {
-          "coordinate_system": {
-            "const": "gcj02",
-            "default": "gcj02",
-            "title": "Coordinate System",
-            "type": "string"
-          },
-          "latitude": {
-            "maximum": 90,
-            "minimum": -90,
-            "title": "Latitude",
-            "type": "number"
-          },
-          "longitude": {
-            "maximum": 180,
-            "minimum": -180,
-            "title": "Longitude",
-            "type": "number"
-          }
-        },
-        "required": [
-          "longitude",
-          "latitude"
-        ],
-        "title": "GcjCoordinate",
-        "type": "object"
-      },
       "MapPlace": {
         "additionalProperties": false,
         "properties": {
@@ -287,13 +283,38 @@
             "title": "Accessibility Verified",
             "type": "boolean"
           },
+          "automatic_progress_available": {
+            "default": false,
+            "title": "Automatic Progress Available",
+            "type": "boolean"
+          },
+          "automatic_progress_blocker": {
+            "anyOf": [
+              {
+                "enum": [
+                  "coordinate_unavailable",
+                  "context_missing",
+                  "manual_finish_required",
+                  "geometry_missing",
+                  "geometry_unsupported",
+                  "map_unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Automatic Progress Blocker"
+          },
           "current_step_index": {
             "minimum": 0,
             "title": "Current Step Index",
             "type": "integer"
           },
           "destination": {
-            "$ref": "#/components/schemas/GcjCoordinate"
+            "$ref": "#/components/schemas/Coordinate"
           },
           "destination_label": {
             "title": "Destination Label",
@@ -334,15 +355,18 @@
             "type": "string"
           },
           "origin": {
-            "$ref": "#/components/schemas/GcjCoordinate"
+            "$ref": "#/components/schemas/Coordinate"
           },
           "origin_label": {
             "title": "Origin Label",
             "type": "string"
           },
           "progress_mode": {
-            "const": "manual",
             "default": "manual",
+            "enum": [
+              "manual",
+              "conservative_auto"
+            ],
             "title": "Progress Mode",
             "type": "string"
           },
@@ -487,6 +511,85 @@
           "destination"
         ],
         "title": "PlanWalkingRoute",
+        "type": "object"
+      },
+      "ProgressFix": {
+        "additionalProperties": false,
+        "properties": {
+          "accuracy_meters": {
+            "exclusiveMinimum": 0,
+            "maximum": 100000,
+            "title": "Accuracy Meters",
+            "type": "number"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "observed_at": {
+            "format": "date-time",
+            "title": "Observed At",
+            "type": "string"
+          },
+          "point": {
+            "$ref": "#/components/schemas/Coordinate"
+          },
+          "sequence": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "title": "Sequence",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "sequence",
+          "point",
+          "observed_at",
+          "accuracy_meters"
+        ],
+        "title": "ProgressFix",
+        "type": "object"
+      },
+      "ProgressUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "advanced": {
+            "title": "Advanced",
+            "type": "boolean"
+          },
+          "reason": {
+            "enum": [
+              "advanced",
+              "collecting",
+              "replayed",
+              "rate_limited",
+              "stale",
+              "inaccurate",
+              "coordinate_unavailable",
+              "off_route",
+              "ambiguous",
+              "inconsistent",
+              "manual_finish_required",
+              "context_missing",
+              "geometry_missing",
+              "geometry_unsupported",
+              "map_unavailable"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "route": {
+            "$ref": "#/components/schemas/NavigationView"
+          }
+        },
+        "required": [
+          "route",
+          "advanced",
+          "reason"
+        ],
+        "title": "ProgressUpdate",
         "type": "object"
       },
       "RegisterDevice": {
@@ -881,7 +984,7 @@
           "target": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/GcjCoordinate"
+                "$ref": "#/components/schemas/Coordinate"
               },
               {
                 "type": "null"
@@ -2244,6 +2347,124 @@
         }
       }
     },
+    "/api/v2/navigation/routes/{route_id}/automatic-progress": {
+      "post": {
+        "operationId": "post_navigation_routes_route_id_automatic_progress",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "route_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutomaticProgressChoice"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NavigationView"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured error"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured error"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured error"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured error"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured error"
+          }
+        }
+      }
+    },
     "/api/v2/navigation/routes/{route_id}/confirm": {
       "post": {
         "operationId": "post_navigation_routes_route_id_confirm",
@@ -2382,6 +2603,124 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/NavigationView"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured error"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured error"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured error"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured error"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured error"
+          }
+        }
+      }
+    },
+    "/api/v2/navigation/routes/{route_id}/position": {
+      "post": {
+        "operationId": "post_navigation_routes_route_id_position",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "route_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProgressFix"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProgressUpdate"
                 }
               }
             },

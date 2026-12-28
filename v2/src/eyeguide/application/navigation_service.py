@@ -1,4 +1,4 @@
-"""有界、按用户/设备隔离的手动路线状态；不持久化GPS历史、不接管感知工作器。"""
+"""有界、按用户/设备隔离的路线状态与可选定位推进；不持久化GPS历史。"""
 
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
@@ -8,9 +8,10 @@ import json
 import threading
 from uuid import UUID, uuid4
 
-from eyeguide.contracts.navigation import NavigationView, WalkingStepView
+from eyeguide.contracts.navigation import NavigationView, WalkingStepView, ProgressUpdate
 from eyeguide.domain.identity import IdentityError
 from eyeguide.domain.navigation import GeoPoint, WalkingRoute
+from eyeguide.domain.navigation_progress import blocker, ProgressWindow
 from eyeguide.ports.navigation import WalkingMap
 from eyeguide.runtime.connection_admission import MessageAdmission, UserQuota
 
@@ -40,6 +41,7 @@ class RouteRecord:
     index: int
     expires_mono: float
     expires_at: datetime
+    automatic_enabled: bool = False
 
 
 class NavigationService:
@@ -47,6 +49,7 @@ class NavigationService:
         self.provider, self.clock = provider, clock
         self._records = {}
         self._rates = {}
+        self._progress = {}  # 每条活动路线最多3个投影观测，既不入库也不记录坐标日志。
         self._lock = threading.RLock()
         self._slots = UserQuota(4, 1)
         self._closed = False
@@ -57,6 +60,8 @@ class NavigationService:
     def _prune(self):
         now = self.clock.monotonic()
         self._records = {key: record for key, record in self._records.items() if record.expires_mono > now}
+        self._progress = {key: value for key, value in self._progress.items() if key in self._records
+                          and self._records[key].state == "active" and self._records[key].automatic_enabled}
         self._rates = {key: value for key, value in self._rates.items() if now - value[1] < 60}
 
     def expire(self):
@@ -68,6 +73,7 @@ class NavigationService:
             self._closed = True
             self._records.clear()
             self._rates.clear()
+            self._progress.clear()
 
     @contextmanager
     def _admit(self, user_id):
@@ -178,6 +184,7 @@ class NavigationService:
                 raise IdentityError("NOT_FOUND", "路线不存在或服务已重启，请重新规划")
             if record.expires_mono <= self.clock.monotonic():
                 del self._records[route_id]
+                self._progress.pop(route_id, None)
                 raise IdentityError("ROUTE_EXPIRED", "路线已过期，请重新规划")
             return record
 
@@ -192,6 +199,50 @@ class NavigationService:
         with self._lock:
             self._records = {key: record for key, record in self._records.items()
                              if not (record.user_id == user_id and record.device_id == device_id)}
+            self._prune()
+
+    def automatic_blocker(self, record):
+        return "map_unavailable" if not self.provider.available else blocker(record.route, record.index)
+
+    def choose_automatic(self, user_id, route_id, choice):
+        with self._lock:
+            record = self.get(user_id, route_id)
+            if record.revision != choice.expected_revision:
+                raise IdentityError("REVISION_CONFLICT", "路线版本已改变，请同步后重新选择")
+            if record.state != "active":
+                raise IdentityError("SESSION_CLOSED", "请先确认活动路线")
+            if choice.enabled and not choice.data_use_acknowledged:
+                raise IdentityError("BAD_MESSAGE", "请先阅读并确认定位数据使用说明")
+            if choice.enabled and self.automatic_blocker(record):
+                raise IdentityError("LOCATION_UNAVAILABLE", "缺少可靠同坐标系几何/相邻道路证据，当前仅支持手动推进")
+            # 每次明确选择都是新版本，清除旧证据；重试须先同步，不能沿用旧窗口。
+            record = replace(record, automatic_enabled=choice.enabled, revision=record.revision+1)
+            self._records[route_id] = record
+            self._progress.pop(route_id, None)
+            return record
+
+    def observe_progress(self, user_id, route_id, fix):
+        with self._lock:
+            record = self.get(user_id, route_id)
+            if record.revision != fix.expected_revision:
+                raise IdentityError("REVISION_CONFLICT", "路线版本已改变，请同步后重新选择")
+            if record.state != "active" or not record.automatic_enabled:
+                raise IdentityError("SESSION_CLOSED", "定位推进未启用或路线已结束")
+            reason = self.automatic_blocker(record)
+            advanced = False
+            if reason:
+                self._progress.pop(route_id, None)
+                record = replace(record, automatic_enabled=False, revision=record.revision+1)
+            else:
+                window = self._progress.setdefault(route_id, ProgressWindow())
+                advanced, reason = window.observe(record.route, record.index, fix, self.clock.wall_ms()/1000, self.clock.monotonic())
+                if advanced:
+                    record = replace(record, index=record.index+1, revision=record.revision+1)
+                    self._progress.pop(route_id, None)
+                    if self.automatic_blocker(record):
+                        record = replace(record, automatic_enabled=False)
+            self._records[route_id] = record
+            return ProgressUpdate(route=self.view(record), advanced=advanced, reason=reason)
 
     def action(self, user_id, route_id, action, expected_revision=None):
         with self._lock:
@@ -199,7 +250,7 @@ class NavigationService:
             if action == "end":
                 if record.state in ("cancelled", "completed"):
                     return record
-                record = replace(record, state="cancelled", revision=record.revision+1)
+                record = replace(record, state="cancelled", revision=record.revision+1, automatic_enabled=False)
             else:
                 if action == "confirm" and record.state == "active":
                     return record
@@ -219,12 +270,13 @@ class NavigationService:
                         raise IdentityError("BAD_MESSAGE", "请先确认路线")
                     index = record.index + 1
                     record = replace(record, index=min(index, len(record.route.steps)-1), revision=record.revision+1,
-                                     state="completed" if index >= len(record.route.steps) else "active")
+                                     state="completed" if index >= len(record.route.steps) else "active", automatic_enabled=False)
                 elif action == "repeat":
                     return record
                 else:
                     raise ValueError("unknown route action")
             self._records[route_id] = record
+            self._progress.pop(route_id, None)
             if record.state in ("completed", "cancelled"):
                 record = replace(record, expires_mono=self.clock.monotonic()+300, expires_at=self._now()+timedelta(minutes=5))
                 self._records[route_id] = record
@@ -244,4 +296,6 @@ class NavigationService:
             steps=[WalkingStepView(instruction=step.instruction, distance_meters=step.distance_meters,
                     road=step.road, target=asdict(step.target) if step.target else None) for step in route.steps],
             current_step_index=record.index, instruction=instruction, location_state=self.location_state(record),
-            expires_at=record.expires_at)
+            expires_at=record.expires_at, progress_mode="conservative_auto" if record.automatic_enabled else "manual",
+            automatic_progress_available=self.automatic_blocker(record) is None,
+            automatic_progress_blocker=self.automatic_blocker(record))

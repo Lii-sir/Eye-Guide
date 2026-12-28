@@ -9,6 +9,7 @@ import com.eyeguide.android.speech.NavigationSpeechResult
 import com.eyeguide.android.speech.SpeechArbiter
 import java.time.Instant
 import java.util.UUID
+import kotlin.coroutines.resume
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
@@ -21,6 +22,7 @@ data class NavigationUiState(
     val route: NavigationView? = null, val busy: Boolean = false, val needsSync: Boolean = false, val resumeRequired: Boolean = false,
     val message: String = "先配置服务，然后选择起终点", val error: String? = null,
     val speechMessage: String? = null,
+    val automaticRunning: Boolean = false, val automaticMessage: String? = null,
 ) {
     val active get() = route?.state == "active"
     val preview get() = route?.state == "preview"
@@ -53,6 +55,15 @@ class NavigationController(
     private var locationTimeout: Job? = null
     private var pendingPlan: Pair<PlanWalkingRoute, String>? = null
     private var retryAction: (() -> Unit)? = null
+    private var automaticJob: Job? = null
+    private var automaticSequence = 0L
+
+    private fun pauseAutomatic() {
+        val wasRunning = _state.value.automaticRunning
+        automaticJob?.cancel(); automaticJob = null
+        if (wasRunning) { location.cancel(); ++locationGeneration; speech.setNavigationToken(null) }
+        _state.update { it.copy(automaticRunning = false) }
+    }
 
     private fun current(token: Long) = !released && visible && configured && token == generation
 
@@ -81,6 +92,7 @@ class NavigationController(
                     locationAgeSeconds = fix?.let { value -> ((nowElapsedMs()-value.observedElapsedMs).coerceAtLeast(0)/1000) }) }
                 val route = _state.value.route
                 if (route != null && route.state in setOf("preview", "active") && expired(route)) {
+                    pauseAutomatic()
                     speech.setNavigationToken(null)
                     _state.update { it.copy(route = null, busy = false, needsSync = false,
                         message = "路线期限已到，请重新规划", error = null) }
@@ -171,12 +183,14 @@ class NavigationController(
     }
 
     fun locationPermissionDenied() {
+        pauseAutomatic()
         location.cancel(); locationTimeout?.cancel(); ++locationGeneration
         _state.update { it.copy(locationStatus = "permission_required", fix = null,
             message = "未获得定位权限，可重新授权或改用手动起点", error = null) }
     }
     fun refreshLocation() {
         if (!visible || released) return
+        pauseAutomatic()
         location.cancel(); locationTimeout?.cancel()
         val token = ++locationGeneration
         _state.update { it.copy(locationStatus = "locating", message = "正在获取本机定位…", error = null) }
@@ -237,6 +251,7 @@ class NavigationController(
         val route = _state.value.route ?: return
         if (_state.value.busy || _state.value.needsSync) return
         if (_state.value.resumeRequired && action != "confirm") return
+        pauseAutomatic()
         speech.setNavigationToken(null)
         val started = nowElapsedMs()
         work("正在更新路线…", { sync() }, true) { token ->
@@ -256,6 +271,7 @@ class NavigationController(
     }
 
     fun sync() {
+        pauseAutomatic()
         val route = _state.value.route
         if (route == null) { load(); return }
         val started = nowElapsedMs()
@@ -266,6 +282,91 @@ class NavigationController(
         }
     }
     fun retry() { if (!_state.value.busy) retryAction?.invoke() ?: sync() }
+
+    /** 用户先确认数据使用；未实测功能。地图缺同坐标系/相邻道路证据时不采集、不上传。 */
+    fun chooseAutomatic(enabled: Boolean, acknowledged: Boolean = false) {
+        val state = _state.value
+        val route = state.route ?: return
+        if (!state.active || state.busy || state.needsSync || state.resumeRequired) return
+        if (enabled && (!acknowledged || !route.automaticProgressAvailable || route.isDemo || route.origin.coordinateSystem != "wgs84")) {
+            _state.update { it.copy(automaticMessage = "当前不能自动推进：需明确同意，且地图提供可靠WGS84路线及相邻道路证据；可继续手动") }
+            return
+        }
+        pauseAutomatic()
+        speech.setNavigationToken(null)
+        work("正在更新定位推进选择…", { sync() }, true) { token ->
+            val updated = api.chooseAutomaticProgress(route.routeId, AutomaticProgressChoice(route.revision, enabled, acknowledged))
+            if (!current(token)) return@work
+            applyRoute(updated, false, nowElapsedMs())
+            if (enabled && updated.progressMode == "conservative_auto") startAutomatic(token)
+            else _state.update { it.copy(automaticMessage = "已切回手动推进") }
+        }
+    }
+
+    private suspend fun automaticFix(): LocationFix? = withTimeoutOrNull(20_000) {
+        suspendCancellableCoroutine<LocationFix?> { continuation ->
+            location.cancel()
+            val token = ++locationGeneration
+            continuation.invokeOnCancellation { location.cancel() }
+            location.request({ fix ->
+                if (continuation.isActive && token == locationGeneration) continuation.resume(fix)
+            }, { _ ->
+                if (continuation.isActive && token == locationGeneration) continuation.resume(null)
+            })
+        }
+    }
+
+    private fun startAutomatic(token: Long) {
+        locationTimeout?.cancel(); location.cancel(); ++locationGeneration
+        _state.update { it.copy(automaticRunning = true, automaticMessage = "未实地验证的保守推进已选择；定位不可靠时暂停，最后一步由你确认") }
+        automaticJob = scope.launch {
+            try {
+                while (current(token) && _state.value.automaticRunning) {
+                    delay(2_000) // 单次定位+单次请求，最多每2秒一次，不补发或排队。
+                    val route = _state.value.route ?: break
+                    val fix = automaticFix()
+                    if (!current(token) || !_state.value.automaticRunning) break
+                    location.cancel()
+                    if (fix == null || fix.status(nowElapsedMs()) != "fresh" || fix.accuracyMeters !in 0.000001..4.0
+                        || nowElapsedMs()-fix.observedElapsedMs > 5_000) {
+                        speech.setNavigationToken(null)
+                        _state.update { it.copy(automaticMessage = "定位不可靠，自动推进已暂停；可手动或重新选择") }
+                        break
+                    }
+                    _state.update { it.copy(fix = fix, locationStatus = "fresh") }
+                    automaticSequence = maxOf(automaticSequence+1, nowInstant().toEpochMilli())
+                    val started = nowElapsedMs()
+                    val update = api.observeProgress(route.routeId, ProgressFix(route.revision, automaticSequence,
+                        Coordinate(fix.longitude, fix.latitude, "wgs84"), Instant.ofEpochMilli(fix.observedWallMs).toString(), fix.accuracyMeters))
+                    if (!current(token) || !_state.value.automaticRunning) break
+                    require(update.route.routeId == route.routeId && update.route.revision >= route.revision)
+                    require(update.advanced == (update.reason == "advanced"))
+                    require(update.route.currentStepIndex == route.currentStepIndex + if (update.advanced) 1 else 0)
+                    if (update.advanced) require(update.route.revision == route.revision+1 && update.route.state == "active")
+                    if (update.route.revision != route.revision) applyRoute(update.route, update.advanced, started)
+                    _state.update { it.copy(automaticMessage = when {
+                        update.advanced && update.route.progressMode != "conservative_auto" -> "已推进一项，自动推进已暂停；后续或最后一步请手动核对"
+                        update.advanced -> "已依据连续定位推进一项；请核对指令，不能据此判断通行安全"
+                        update.reason == "collecting" -> "正在等待连续、一致的定位证据；仍可手动推进"
+                        else -> "定位、路线或道路匹配不可靠，自动推进已暂停；可手动或重新规划"
+                    }) }
+                    if (update.reason !in setOf("advanced", "collecting")) speech.setNavigationToken(null)
+                    if (update.route.progressMode != "conservative_auto" || update.reason !in setOf("advanced", "collecting")) break
+                }
+            } catch (error: CancellationException) { throw error }
+            catch (_: Exception) {
+                if (current(token)) {
+                    speech.setNavigationToken(null)
+                    _state.update { it.copy(needsSync = true, automaticMessage = "连接或版本状态不确定，已暂停；恢复后先同步，不重复推进") }
+                }
+            } finally {
+                if (current(token) && _state.value.automaticRunning) {
+                    location.cancel(); ++locationGeneration
+                    _state.update { it.copy(automaticRunning = false) }
+                }
+            }
+        }
+    }
 
     fun replan() {
         val fix = _state.value.fix
@@ -279,7 +380,9 @@ class NavigationController(
     }.getOrDefault(true)
 
     private fun applyRoute(route: NavigationView, announce: Boolean, started: Long) {
-        require(route.progressMode == "manual" && route.speechPriority == "normal" && !route.accessibilityVerified)
+        require(route.progressMode in setOf("manual", "conservative_auto") && route.speechPriority == "normal" && !route.accessibilityVerified)
+        require(route.origin.coordinateSystem in setOf("wgs84", "gcj02") && route.destination.coordinateSystem == route.origin.coordinateSystem)
+        require(route.progressMode != "conservative_auto" || route.origin.coordinateSystem == "wgs84")
         require(route.steps.isNotEmpty() && route.currentStepIndex in route.steps.indices)
         require(route.state in setOf("preview", "active", "completed", "cancelled"))
         require(route.isDemo == _state.value.status?.isDemo)
@@ -290,8 +393,8 @@ class NavigationController(
             message = when (route.state) {
                 "preview" -> if (route.locationState in setOf("stale", "inaccurate", "unavailable"))
                     "起点定位已失效，请刷新定位并重新预览" else "请检查起终点和路线摘要，明确确认后开始"
-                "active" -> if (route.locationState in setOf("stale", "inaccurate", "unavailable"))
-                    "定位无效，仅支持手动确认步骤；可刷新并重新规划" else "手动导航中，不自动判断到达"
+                "active" -> if (route.progressMode == "conservative_auto") "已选择保守定位推进；本机暂停后需重新选择，最后一步手动确认"
+                    else "手动导航中，不自动判断到达；可刷新定位并重新规划"
                 "completed" -> "步骤已手动确认完成，请核对目的地"
                 else -> "路线已结束"
             }) }
@@ -310,6 +413,7 @@ class NavigationController(
     private fun work(message: String, retry: () -> Unit, uncertain: Boolean = false,
                      block: suspend (Long) -> Unit) {
         if (!visible || !configured || released) return
+        pauseAutomatic()
         job?.cancel()
         val token = ++generation
         retryAction = retry
@@ -359,6 +463,7 @@ class NavigationController(
     }
 
     fun cancel(message: String = "导航已停止，可重新规划") {
+        pauseAutomatic()
         val route = _state.value.route
         val token = ++generation
         job?.cancel(); job = null
@@ -366,7 +471,8 @@ class NavigationController(
         locationTimeout?.cancel(); location.cancel(); ++locationGeneration
         speech.setNavigationToken(null)
         _state.update { it.copy(route = null, busy = false, needsSync = false, resumeRequired = false, fix = null,
-            locationStatus = "unavailable", locationAgeSeconds = null, message = message, error = null, speechMessage = null) }
+            locationStatus = "unavailable", locationAgeSeconds = null, message = message, error = null, speechMessage = null,
+            automaticMessage = null) }
         if (route != null && route.state in setOf("preview", "active")) endBestEffort(route.routeId, token)
     }
     fun leave() { cancel("已离开导航，路线和定位已停止"); visible = false; ticker?.cancel() }

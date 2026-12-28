@@ -102,11 +102,22 @@ class AmapWalking:
             if not 1 <= len(path["steps"]) <= 256:
                 raise ValueError("unsupported step count")
             steps = []
+            point_count = 0
             for step in path["steps"]:
                 polyline = step.get("polyline")
-                target = point_from_text(polyline.split(";")[-1]) if isinstance(polyline, str) and polyline else None
+                values = polyline.split(";") if isinstance(polyline, str) and polyline else []
+                target = point_from_text(values[-1]) if values else None
+                coordinates = ()
+                # 几何超界时不抽稀伪造精度，也不阻止原有手动路线；只保留目标点。
+                if 2 <= len(values) <= 256 and point_count+len(values) <= 4096:
+                    try:
+                        coordinates = tuple(point_from_text(value) for value in values)
+                    except ValueError:
+                        coordinates = ()
+                point_count += len(coordinates)
                 road = step.get("road") if isinstance(step.get("road"), str) else ""
-                steps.append(WalkingStep(step["instruction"], float(step["distance"]), road[:128], target))
+                steps.append(WalkingStep(step["instruction"], float(step["distance"]), road[:128], target, coordinates))
+            # GCJ02折线不是WGS84轨迹匹配上下文；不逐定位外发转换，也不猜测反转换。
             return WalkingRoute("amap", points[0], points[1], float(path["distance"]), float(path["duration"]), tuple(steps))
         except (KeyError, TypeError, ValueError, AttributeError):
             raise IdentityError("MAP_UNAVAILABLE", "步行路线数据不完整或超出支持范围，请更换起终点", retryable=True) from None

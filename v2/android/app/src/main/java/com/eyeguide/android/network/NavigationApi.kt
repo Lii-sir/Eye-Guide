@@ -12,4 +12,8 @@ interface NavigationApi {
     suspend fun getRoute(routeId: String): NavigationView
     suspend fun routeAction(routeId: String, action: String, revision: Int): NavigationView
     suspend fun endRoute(routeId: String): NavigationView
+    suspend fun chooseAutomaticProgress(routeId: String, choice: AutomaticProgressChoice): NavigationView =
+        throw ApiFailure("LOCATION_UNAVAILABLE", "当前服务不支持定位推进", false)
+    suspend fun observeProgress(routeId: String, fix: ProgressFix): ProgressUpdate =
+        throw ApiFailure("LOCATION_UNAVAILABLE", "当前服务不支持定位推进", false)
 }

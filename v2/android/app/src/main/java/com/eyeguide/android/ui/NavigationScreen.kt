@@ -23,7 +23,14 @@ fun NavigationScreen(
     onPlan: () -> Unit, onAction: (String) -> Unit, onRetry: () -> Unit, onReplan: () -> Unit,
     onCancel: () -> Unit, onBack: () -> Unit, onStopAll: () -> Unit,
     onStartAssist: () -> Unit, onMute: () -> Unit,
+    onAutomatic: (Boolean) -> Unit,
 ) {
+    var showAutomaticConsent by remember { mutableStateOf(false) }
+    if (showAutomaticConsent) AlertDialog(onDismissRequest = { showAutomaticConsent = false },
+        title = { Text("选择保守定位推进（未实地验证）") },
+        text = { Text("仅前台获取新定位并发送给你的服务器，最多每2秒一次；不保存位置轨迹，不逐点发送给地图商。证据不足、断网或离开页面会暂停。仅推进步骤，不判断道路安全或实际到达，最后一步仍需手动确认。") },
+        confirmButton = { TextButton(onClick = { showAutomaticConsent = false; onAutomatic(true) }) { Text("同意数据使用并选择") } },
+        dismissButton = { TextButton(onClick = { showAutomaticConsent = false }) { Text("继续手动") } })
     BackHandler(onBack = onBack)
     Scaffold(modifier = Modifier.imePadding(), bottomBar = {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -65,7 +72,7 @@ fun NavigationScreen(
         Column(Modifier.fillMaxSize().padding(padding).imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("路线导航", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() })
-            Text("路线仅供辅助，不代表可以通行；当前由你手动确认步骤。")
+            Text("路线仅供辅助，不代表可以通行；默认手动确认步骤，最后一步始终由你核对。")
             if (state.status?.isDemo == true) Text("演示模式：地点和路线为模拟内容，不能用于实际出行", color = MaterialTheme.colorScheme.error)
             Text(state.message, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
@@ -99,7 +106,7 @@ fun NavigationScreen(
                         Text("${route.originLabel} → ${route.destinationLabel}", style = MaterialTheme.typography.titleLarge)
                         Text("路线来源：" + when (route.provider) { "amap" -> "高德地图"; "demo" -> "演示数据"; else -> route.provider })
                         Text("地图估算约${route.distanceMeters.toInt()}米，约${(route.durationSeconds/60).toInt()}分钟，共${route.steps.size}步")
-                        if (state.active) Text("第${route.currentStepIndex+1}步，共${route.steps.size}步（手动确认）")
+                        if (state.active) Text("第${route.currentStepIndex+1}步，共${route.steps.size}步")
                         // 不设置自动liveRegion，避免与单一TTS仲裁重复播报；可由TalkBack聚焦读取。
                         Text(route.instruction, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
                         state.speechMessage?.let { Text(it) }
@@ -111,6 +118,22 @@ fun NavigationScreen(
                             if (route.steps.size > 5) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起路线步骤" else "查看全部${route.steps.size}步") }
                         }
                     }
+                }
+                if (state.active) {
+                    // 状态可由TalkBack聚焦读取；路线主动播报统一经SpeechArbiter。
+                    state.automaticMessage?.let { Text(it) }
+                    if (route.automaticProgressAvailable && !route.isDemo) {
+                        OutlinedButton(onClick = {
+                            if (state.automaticRunning) onAutomatic(false) else showAutomaticConsent = true
+                        }, enabled = !state.busy && !state.needsSync && !state.resumeRequired,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+                            Text(if (state.automaticRunning) "关闭定位推进，改为手动" else "选择保守定位推进（未实地验证）")
+                        }
+                    } else Text(when (route.automaticProgressBlocker) {
+                        "manual_finish_required" -> "最后一步始终由你手动确认，请自行核对目的地，不自动判断到达。"
+                        "map_unavailable" -> "地图暂不可用，定位推进未开启；可结束后重新规划。"
+                        else -> "本段缺少可靠的定位推进条件（同系几何或道路证据），请继续手动。"
+                    })
                 }
                 if (state.preview || state.active) OutlinedButton(onClick = onReplan, enabled = !state.busy,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) { Text("结束当前路线并重新预览") }

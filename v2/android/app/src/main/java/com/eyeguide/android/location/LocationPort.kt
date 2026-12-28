@@ -20,7 +20,7 @@ data class LocationFix(val longitude: Double, val latitude: Double, val observed
 }
 
 interface LocationPort {
-    /** 仅用户主动刷新且前台/已授权时调用；cancel必须使迟到回调失效。 */
+    /** 仅前台/已授权、主动刷新或明确选择定位推进时调用；cancel必须使迟到回调失效。 */
     fun request(onResult: (LocationFix?) -> Unit, onError: (String) -> Unit)
     fun cancel()
 }

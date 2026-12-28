@@ -97,6 +97,11 @@ class EyeGuideApiClient(
     override suspend fun endRoute(routeId: String): NavigationView =
         execute(request("/api/v2/navigation/routes/${UUID.fromString(routeId)}/end").post("".toRequestBody(jsonMediaType)).build())
 
+    override suspend fun chooseAutomaticProgress(routeId: String, choice: AutomaticProgressChoice): NavigationView =
+        postJson("/api/v2/navigation/routes/${UUID.fromString(routeId)}/automatic-progress", json.encodeToString(choice))
+    override suspend fun observeProgress(routeId: String, fix: ProgressFix): ProgressUpdate =
+        postJson("/api/v2/navigation/routes/${UUID.fromString(routeId)}/position", json.encodeToString(fix))
+
     suspend fun updateSettings(update: SettingsUpdateRequest): SettingsView = execute(
         request("/api/v2/settings").put(json.encodeToString(update).toRequestBody(jsonMediaType)).build()
     )

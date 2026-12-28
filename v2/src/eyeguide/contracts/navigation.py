@@ -1,4 +1,4 @@
-"""P5首个切片：已鉴权选点/预览/确认/手动推进；未实现自动定位推进。"""
+"""P5路线契约：手动默认，自动推进需要显式选择和可靠的同坐标系几何上下文。"""
 
 from typing import Literal
 from uuid import UUID
@@ -67,11 +67,23 @@ class RouteRevision(ContractModel):
     expected_revision: int = Field(ge=0, strict=True)
 
 
+class AutomaticProgressChoice(RouteRevision):
+    enabled: bool = Field(strict=True)
+    data_use_acknowledged: bool = Field(default=False, strict=True)
+
+
+class ProgressFix(RouteRevision):
+    sequence: int = Field(ge=1, le=9007199254740991, strict=True)
+    point: Coordinate
+    observed_at: AwareDatetime
+    accuracy_meters: float = Field(gt=0, le=100000)
+
+
 class WalkingStepView(ContractModel):
     instruction: str = Field(min_length=1, max_length=300)
     distance_meters: float = Field(ge=0, le=100000)
     road: str = Field(max_length=128)
-    target: GcjCoordinate | None = None
+    target: Coordinate | None = None
 
 
 class NavigationView(ContractModel):
@@ -82,8 +94,8 @@ class NavigationView(ContractModel):
     is_demo: bool
     origin_label: str
     destination_label: str
-    origin: GcjCoordinate
-    destination: GcjCoordinate
+    origin: Coordinate
+    destination: Coordinate
     distance_meters: float = Field(ge=0)
     duration_seconds: float = Field(ge=0)
     steps: list[WalkingStepView] = Field(min_length=1, max_length=256)
@@ -91,10 +103,21 @@ class NavigationView(ContractModel):
     instruction: str
     location_state: Literal["manual", "fresh", "stale", "inaccurate", "unavailable"]
     expires_at: AwareDatetime
-    progress_mode: Literal["manual"] = "manual"
+    progress_mode: Literal["manual", "conservative_auto"] = "manual"
+    automatic_progress_available: bool = False
+    automatic_progress_blocker: Literal["coordinate_unavailable", "context_missing", "manual_finish_required",
+                                        "geometry_missing", "geometry_unsupported", "map_unavailable"] | None = None
     speech_priority: Literal["normal"] = "normal"
     accessibility_verified: Literal[False] = False
 
 
 class CurrentNavigation(ContractModel):
     route: NavigationView | None
+
+
+class ProgressUpdate(ContractModel):
+    route: NavigationView
+    advanced: bool
+    reason: Literal["advanced", "collecting", "replayed", "rate_limited", "stale", "inaccurate",
+                    "coordinate_unavailable", "off_route", "ambiguous", "inconsistent", "manual_finish_required",
+                    "context_missing", "geometry_missing", "geometry_unsupported", "map_unavailable"]
