@@ -160,6 +160,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ai-python", type=Path, default=REPOSITORY / "v1/.venv/Scripts/python.exe")
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--depth-max-input-edge", type=int, default=0, help="0 为基线；518 显式限制深度输入长边")
     parser.add_argument("--result-ttl-ms", type=float, default=500)
     parser.add_argument("--repeat", type=int, default=1, help="两张样例短序列重复 1—3 次")
     parser.add_argument("--allow-expired", action="store_true", help="测量模式保留过期失败，不伪报实时通过")
@@ -181,7 +182,7 @@ def main():
             line = json.dumps(value, ensure_ascii=False, allow_nan=False)
             print(line, flush=True); report.write(line+"\n"); report.flush()
         with service_environment(directory, ai_python=args.ai_python, device=args.device,
-                                 ttl_ms=args.result_ttl_ms) as (app, ca, cert, key):
+                                 ttl_ms=args.result_ttl_ms, depth_max_input_edge=args.depth_max_input_edge) as (app, ca, cert, key):
             listener = socket.socket()
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
@@ -195,6 +196,7 @@ def main():
                     time.sleep(.05)
                 assert server.started, "real service did not start"
                 emit({"event": "server", "transport": "HTTPS/WSS", "device": args.device,
+                      "depth_max_input_edge": args.depth_max_input_edge,
                       "startup": app.state.inference_worker.startup_timings,
                       "result_ttl_ms": args.result_ttl_ms, "functional_profile": args.result_ttl_ms != 500})
                 context = ssl.create_default_context(cafile=str(ca))

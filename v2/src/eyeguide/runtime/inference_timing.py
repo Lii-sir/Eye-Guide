@@ -13,6 +13,13 @@ def mark(name, started):
         values[name] = round((time.perf_counter() - started) * 1000, 3)
 
 
+def note(name, value):
+    """记录本帧实际输入/输出尺寸，供本地对照，不进入公网结果契约。"""
+    values = _timing.get()
+    if values is not None:
+        values[name] = value
+
+
 @contextmanager
 def capture():
     values = {}

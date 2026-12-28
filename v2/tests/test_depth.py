@@ -8,7 +8,7 @@ from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
 from eyeguide.adapters.depth_anything import DepthConfig, LocalDepthAnythingEstimator
-from eyeguide.adapters.depth_geometry import depth_range_status, foot_region
+from eyeguide.adapters.depth_geometry import depth_range_status, depth_size_override, foot_region
 from eyeguide.adapters.fake import SystemClock
 from eyeguide.adapters.vision_pipeline import CompositeVisionPipeline, ModelInfo
 from eyeguide.contracts.models import DepthObservation, FrameResult, ServerMessage
@@ -27,6 +27,15 @@ class StubDepth:
 
 
 class DepthTests(unittest.TestCase):
+    def test_opt_in_input_budget_keeps_patch_grid_and_full_frame_coordinates(self):
+        self.assertIsNone(depth_size_override(810, 1080, 0))
+        self.assertIsNone(depth_size_override(640, 640, 518))
+        self.assertEqual(depth_size_override(810, 1080, 518), {"width": 392, "height": 518})
+        self.assertEqual(depth_size_override(1080, 810, 518), {"width": 518, "height": 392})
+        for invalid in (-1, 279, 519, 1050, True):
+            with self.subTest(edge=invalid), self.assertRaises(ValueError):
+                DepthConfig("local", max_input_edge=invalid)
+
     def output(self, *, depth=True, status="ok"):
         pipeline = CompositeVisionPipeline(depth_estimator=StubDepth())
         raw = pipeline.analyze(b"controlled")

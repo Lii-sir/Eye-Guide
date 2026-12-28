@@ -17,6 +17,11 @@ android {
         versionCode = 1
         versionName = "0.2.0"
 
+        // 默认只服从服务端原有尺寸边界；低延迟试验需显式传 -PeyeguideCaptureMaxEdge=960。
+        val captureMaxEdge = providers.gradleProperty("eyeguideCaptureMaxEdge").orElse("1920").get().toInt()
+        require(captureMaxEdge in 320..1920) { "eyeguideCaptureMaxEdge 必须在 320—1920 之间" }
+        buildConfigField("int", "CAPTURE_MAX_EDGE", captureMaxEdge.toString())
+
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

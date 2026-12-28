@@ -3,6 +3,24 @@
 import math
 
 
+def depth_size_override(width: int, height: int, max_edge: int):
+    """仅在显式限制时缩小 DPT 输入；整图缩放，不裁切，输出仍映射回原图。
+
+    本地已核实的 DPT 配置为 518、保持比例、14 的倍数。默认尺寸选择
+    与该处理器一致；限制足够大时不覆盖处理器，避免无意义改变预处理。
+    """
+    if not max_edge:
+        return None
+    scale_width, scale_height = 518 / width, 518 / height
+    scale = scale_width if abs(1 - scale_width) < abs(1 - scale_height) else scale_height
+    normal = tuple(round(size * scale / 14) * 14 for size in (width, height))
+    if max(normal) <= max_edge:
+        return None
+    scale = max_edge / max(width, height)
+    target = tuple(max(14, round(size * scale / 14) * 14) for size in (width, height))
+    return {"width": target[0], "height": target[1]}
+
+
 def depth_range_status(low: float, high: float, all_finite: bool) -> str:
     if not all_finite or not math.isfinite(low) or not math.isfinite(high) or low < 0 or high < low:
         return "unavailable"

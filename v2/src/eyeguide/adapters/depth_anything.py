@@ -10,11 +10,11 @@ from pathlib import Path
 
 from PIL import Image
 
-from eyeguide.adapters.depth_geometry import depth_range_status, foot_region
+from eyeguide.adapters.depth_geometry import depth_range_status, depth_size_override, foot_region
 from eyeguide.adapters.frame_validation import validate_jpeg
 from eyeguide.adapters.vision_pipeline import ModelInfo
 from eyeguide.domain.session import DepthAssessment, RelativeDepthMap, RelativeDepthRegion
-from eyeguide.runtime.inference_timing import mark
+from eyeguide.runtime.inference_timing import mark, note
 
 
 @dataclass(frozen=True)
@@ -23,11 +23,15 @@ class DepthConfig:
     device: str = "cpu"
     version: str = "unversioned"
     include_map: bool = False
+    max_input_edge: int = 0
 
     def __post_init__(self):
         valid = self.device in ("cpu", "mps") or (self.device.startswith("cuda:") and self.device[5:].isdigit())
         if not self.model_dir or not valid:
             raise ValueError("深度模型目录或设备配置无效")
+        if (type(self.max_input_edge) is not int or self.max_input_edge != 0 and
+                (not 280 <= self.max_input_edge <= 1036 or self.max_input_edge % 14)):
+            raise ValueError("深度输入长边上限需为 0（保留原配置）或 280—1036 间 14 的倍数")
 
 
 class LocalDepthAnythingEstimator:
@@ -93,11 +97,20 @@ class LocalDepthAnythingEstimator:
             width, height = image.size
             validate_jpeg(image_bytes, width, height, 1920, 1080, 1920 * 1080)
             with image.convert("RGB") as rgb:
-                inputs = self._processor(images=rgb, return_tensors="pt")
+                size = depth_size_override(width, height, self.config.max_input_edge)
+                # 仅改变深度模型的整图采样密度，YOLO/盲道仍读取同一份原始 JPEG。
+                options = {"size": size, "keep_aspect_ratio": False} if size else {}
+                inputs = self._processor(images=rgb, return_tensors="pt", **options)
         inputs = {key: value.to(self.config.device) for key, value in inputs.items()}
         pixels = inputs["pixel_values"]
         if pixels.ndim != 4 or tuple(pixels.shape[:2]) != (1, 3) or any(size % 14 for size in pixels.shape[-2:]):
             raise ValueError("深度预处理尺寸不匹配")
+        if self.config.max_input_edge and max(pixels.shape[-2:]) > self.config.max_input_edge:
+            raise ValueError("深度输入超过配置长边上限")
+        note("depth_input_width", int(pixels.shape[-1]))
+        note("depth_input_height", int(pixels.shape[-2]))
+        note("depth_output_width", width)
+        note("depth_output_height", height)
         if self.config.device.startswith("cuda:"):
             self._torch.cuda.synchronize(self.config.device)
         mark("depth_preprocess_ms", started)

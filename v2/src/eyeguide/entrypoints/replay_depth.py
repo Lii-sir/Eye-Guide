@@ -77,7 +77,8 @@ async def replay(args, directory, emit):
     if args.expected_sha256 and digest != args.expected_sha256.lower():
         emit({"event": "unavailable", "code": "MODEL_HASH_MISMATCH"})
         return 2
-    depth = DepthConfig(str(root), args.device, args.model_version or f"sha256:{digest[:16]}", include_map=True)
+    depth = DepthConfig(str(root), args.device, args.model_version or f"sha256:{digest[:16]}", include_map=True,
+                        max_input_edge=args.depth_max_input_edge)
     blind = BlindRoadConfig(str(args.blind_weights.resolve()), str(args.blind_config.resolve()),
         str(args.paddleseg_root.resolve()), version=f"sha256:{file_sha256(args.blind_weights)[:16]}",
         include_mask=True) if all(blind_args) else None
@@ -147,6 +148,8 @@ def main(argv=None):
     parser.add_argument("--model-dir", type=Path, required=True)
     parser.add_argument("--source", type=Path, nargs="+", required=True)
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--depth-max-input-edge", type=int, default=0,
+                        help="0 保留原处理器；例如 518 限制深度输入长边，不改变原图坐标")
     parser.add_argument("--fusion", action="store_true", help="启用三模型证据融合；缺失源保持未知，不生成通行结论")
     parser.add_argument("--model-version", default="")
     parser.add_argument("--expected-sha256", default="")

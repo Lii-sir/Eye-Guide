@@ -66,7 +66,8 @@ class VisionConfig:
             raise ValueError("EYEGUIDE_DEPTH_ENABLED 必须为 true 或 false")
         depth = DepthConfig(os.environ.get("EYEGUIDE_DEPTH_MODEL_DIR", ""),
             device=os.environ.get("EYEGUIDE_DEPTH_DEVICE", "cpu"),
-            version=os.environ.get("EYEGUIDE_DEPTH_VERSION", "unversioned")) if depth_enabled == "true" else None
+            version=os.environ.get("EYEGUIDE_DEPTH_VERSION", "unversioned"),
+            max_input_edge=int(os.environ.get("EYEGUIDE_DEPTH_MAX_INPUT_EDGE", "0"))) if depth_enabled == "true" else None
         enabled = os.environ.get("EYEGUIDE_BLIND_ROAD_ENABLED", "false").lower()
         if enabled not in ("true", "false"):
             raise ValueError("EYEGUIDE_BLIND_ROAD_ENABLED 必须为 true 或 false")

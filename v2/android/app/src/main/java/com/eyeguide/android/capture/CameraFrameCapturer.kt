@@ -2,6 +2,7 @@ package com.eyeguide.android.capture
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.os.SystemClock
 import android.util.Base64
 import androidx.camera.core.CameraSelector
@@ -9,6 +10,7 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import com.eyeguide.android.BuildConfig
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -35,7 +37,9 @@ interface FrameCapturer {
  * - 按服务端下发的 upload_fps_limit 节流；
  * - 使用 SystemClock.elapsedRealtime() 记录本机单调时钟，供播报前 TTL 判龄。
  */
-class CameraFrameCapturer(private val context: Context) : FrameCapturer {
+class CameraFrameCapturer(private val context: Context,
+                          private val maxEdge: Int = BuildConfig.CAPTURE_MAX_EDGE) : FrameCapturer {
+    init { require(maxEdge in 320..1920) }
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private var cameraProvider: ProcessCameraProvider? = null
     private var analysis: ImageAnalysis? = null
@@ -77,12 +81,28 @@ class CameraFrameCapturer(private val context: Context) : FrameCapturer {
                             return@setAnalyzer
                         }
                         lastEmitElapsedMs = nowMs
-                        val bitmap = imageProxy.toBitmap()
+                        val source = imageProxy.toBitmap()
+                        val geometry = FrameGeometry.fit(source.width, source.height,
+                            imageProxy.imageInfo.rotationDegrees, maxEdge)
+                        // toBitmap 的像素仍是传感器方向；必须先转正再编码，盲道 ROI 才对应画面下方。
+                        val bitmap = try {
+                            if (geometry.rotation == 0 && geometry.scale == 1f) source else {
+                                val matrix = Matrix().apply {
+                                    postRotate(geometry.rotation.toFloat())
+                                    postScale(geometry.scale, geometry.scale)
+                                }
+                                Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+                            }
+                        } catch (error: Exception) {
+                            source.recycle()
+                            throw error
+                        }
+                        if (bitmap !== source) source.recycle()
                         val width = bitmap.width
                         val height = bitmap.height
                         val stream = ByteArrayOutputStream()
                         val b64 = try {
-                            bitmap.compress(Bitmap.CompressFormat.JPEG, 70, stream)
+                            check(bitmap.compress(Bitmap.CompressFormat.JPEG, 70, stream)) { "画面 JPEG 编码失败" }
                             Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
                         } finally {
                             bitmap.recycle()

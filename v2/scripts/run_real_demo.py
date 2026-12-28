@@ -32,7 +32,8 @@ def attach_ai_environment(ai_python: Path):
 
 @contextmanager
 def service_environment(directory: Path, *, ai_python: Path, device="cpu", ttl_ms=500,
-                        yolo_weights=None, blind_weights=None, blind_config=None, paddleseg_root=None, depth_dir=None):
+                        yolo_weights=None, blind_weights=None, blind_config=None, paddleseg_root=None, depth_dir=None,
+                        depth_max_input_edge=None):
     attach_ai_environment(ai_python)
     log = logging.getLogger("eyeguide.runtime.inference_worker")
     if not log.handlers:
@@ -56,7 +57,9 @@ def service_environment(directory: Path, *, ai_python: Path, device="cpu", ttl_m
     config = VisionConfig("yolo", str(yolo_weights), device, version(yolo_weights),
         blind_road=BlindRoadConfig(str(blind_weights), str(blind_config), str(paddleseg_root),
                                    version=version(blind_weights)),
-        depth=DepthConfig(str(depth_dir), device, version(depth_dir / "model.safetensors")),
+        depth=DepthConfig(str(depth_dir), device, version(depth_dir / "model.safetensors"),
+            max_input_edge=int(os.environ.get("EYEGUIDE_DEPTH_MAX_INPUT_EDGE", "0"))
+                           if depth_max_input_edge is None else depth_max_input_edge),
         fusion=replace(FusionConfig.from_environment(), enabled=True), warmup=True,
         warmup_shapes=warmup_shapes_from_environment())
     local = PROJECT / ".local" / "real-demo-cache"
@@ -80,6 +83,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ai-python", type=Path, default=REPOSITORY / "v1/.venv/Scripts/python.exe")
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--depth-max-input-edge", type=int, help="可选深度长边限制；0 保持原模型配置，518 用于低延迟对照")
     parser.add_argument("--port", type=int, default=8443)
     parser.add_argument("--state-dir", type=Path, default=PROJECT / ".local/real-demo")
     parser.add_argument("--result-ttl-ms", type=float, default=500, help="默认保持实时 500ms；固定样本功能验收须显式选较长期限")
@@ -87,7 +91,7 @@ def main():
     if not 1 <= args.port <= 65535 or not 0 < args.result_ttl_ms <= 30000:
         parser.error("端口或 TTL 无效")
     with service_environment(args.state_dir.resolve(), ai_python=args.ai_python, device=args.device,
-                             ttl_ms=args.result_ttl_ms) as (app, ca, cert, key):
+                             ttl_ms=args.result_ttl_ms, depth_max_input_edge=args.depth_max_input_edge) as (app, ca, cert, key):
         import uvicorn
         from eyeguide.runtime.connection_lease import ConnectionPolicy
         print(f"Real HTTPS: https://localhost:{args.port}; CA: {ca}", flush=True)
