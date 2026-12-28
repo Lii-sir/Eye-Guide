@@ -34,4 +34,5 @@
 # 4 不同迁移版本时用升级前备份独立恢复，验证记录/服务账号权限；禁止原库自动downgrade。
 # 5 切换配置/数据库必须由维护者明确批准，评估升级后新增数据；本工具不执行这一步。
 # 6 启动选定版本，检查healthz/readyz、已鉴权会话及诊断；失败时停候选服务，恢复原发布/配置，原库仍保留。
-# SQLite已本机实测；PostgreSQL、真实生产TLS/IdP、Android和线上回退未实测，不以本地结果代替。
+# SQLite及PostgreSQL17.12本机TLS/迁移/中断恢复/独立还原已实测，PG步骤见postgres-validation.example。
+# 远程/托管PG、真实生产TLS/IdP、Android和线上回退仍待验，不以一次性本地实例代替。

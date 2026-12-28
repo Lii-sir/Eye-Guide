@@ -86,7 +86,7 @@ def prepare_tls(directory: Path) -> tuple[Path, Path, Path]:
 
 @contextmanager
 def demo_environment(directory: Path, *, process_worker: bool = False, vision_config=None, session_limits=None, test_identity_minutes=20,
-                     navigation_service=None):
+                     navigation_service=None, test_database=None):
     if not 1 <= test_identity_minutes <= 180:
         raise ValueError("本机测试身份期限需在1—180分钟内；不影响生产身份配置")
     directory.mkdir(parents=True, exist_ok=True)
@@ -115,12 +115,17 @@ def demo_environment(directory: Path, *, process_worker: bool = False, vision_co
     jwks = ThreadingHTTPServer(("127.0.0.1", 0), JwksHandler)
     thread = threading.Thread(target=jwks.serve_forever, daemon=True, name="demo-jwks")
     thread.start()
-    database = IdentityDatabase("sqlite+pysqlite:///" + (directory / "demo.sqlite3").as_posix())
+    owns_database = test_database is None
+    database = test_database or IdentityDatabase("sqlite+pysqlite:///" + (directory / "demo.sqlite3").as_posix())
     try:
         config = Config(str(PROJECT / "alembic.ini"))
-        with database.engine.begin() as connection:
-            config.attributes["connection"] = connection
-            command.upgrade(config, "head")
+        if owns_database:
+            with database.engine.begin() as connection:
+                config.attributes["connection"] = connection
+                command.upgrade(config, "head")
+        else:
+            # 仅测试调用者显式注入的独立库；迁移由调用者先做，不提升Web服务账号权限。
+            database.assert_schema()
         now = datetime.now(timezone.utc)
         for subject in ("demo-a", "demo-b"):
             token = jwt.encode({"iss": ISSUER, "aud": AUDIENCE, "sub": subject, "iat": now,
@@ -143,7 +148,8 @@ def demo_environment(directory: Path, *, process_worker: bool = False, vision_co
                              navigation_service=navigation_service)
         yield app, ca_path, cert_path, key_path
     finally:
-        database.close()
+        if owns_database:
+            database.close()
         jwks.shutdown()
         thread.join(timeout=2)
         jwks.server_close()

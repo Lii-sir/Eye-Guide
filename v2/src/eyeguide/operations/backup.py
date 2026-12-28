@@ -1,7 +1,7 @@
 """V2 身份库备份/验证/独立恢复；不覆盖已有目标，不自动切换服务。"""
 
 from datetime import datetime, timezone
-from contextlib import closing
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import os
@@ -10,6 +10,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 from uuid import uuid4
 
 from sqlalchemy.engine import make_url
@@ -152,6 +153,22 @@ def require_pg_major(tool, expected):
         raise OperationError("PG_VERSION_MISMATCH", "PostgreSQL 客户端与备份/服务器主版本必须一致")
 
 
+@contextmanager
+def pg_restore_list(tool, payload):
+    # 新库由template0自带public；只跳过归档中的同名SCHEMA创建项，保留所有表/数据/约束。
+    # 不用--clean/drop、不改源归档，也不忽略pg_restore的其他错误。
+    listing = run_pg(tool, ["--list", str(payload)])
+    lines = [";"+line if re.match(r"^\d+;\s+\d+\s+\d+\s+SCHEMA\s+-\s+public(?:\s|$)", line) else line
+             for line in listing.splitlines()]
+    descriptor, name = tempfile.mkstemp(prefix="eyeguide-restore-", suffix=".list")
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write("\n".join(lines)+"\n")
+        yield name
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
 def backup_database(url, destination, pg_bin=None):
     target = output_path(destination)
     if target.exists():
@@ -259,8 +276,10 @@ def restore_database(directory, *, sqlite_target=None, admin_url=None, new_datab
                 raise OperationError("PG_VERSION_MISMATCH", "恢复服务器与备份主版本必须一致")
             admin.execute(sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(name)))
         try:
-            run_pg(tool, ["--exit-on-error", "--single-transaction", "--no-owner", "--no-acl", "--dbname=" + name,
-                          str(Path(directory).resolve() / "database.dump")], env=pg_environment(admin_url, name))
+            payload = Path(directory).resolve() / "database.dump"
+            with pg_restore_list(tool, payload) as listing:
+                run_pg(tool, ["--exit-on-error", "--single-transaction", "--no-owner", "--no-acl", "--dbname=" + name,
+                              "--use-list="+listing, str(payload)], env=pg_environment(admin_url, name))
             with pg_connect(admin_url, name) as restored:
                 restored.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 summary = database_summary(restored, "postgresql")
