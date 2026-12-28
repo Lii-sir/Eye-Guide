@@ -1,0 +1,27 @@
+# Android原生导航实现：协议/控制器/网络/语音与App共享，不需要客户端地图SDK/Key。
+# 首发默认城市在Activity偏好中；核心接收服务端供应商/坐标标记，设备定位明确WGS84。
+# 无SDK可先编译共享核心（同Kotlin2.0.21/Serialization1.7.3/Coroutines1.9.0）：
+# 在v2/android，用已有JDK17+设置本次终端JAVA_HOME，GRADLE_USER_HOME=$PWD/.gradle-local：
+# .\gradlew.bat -p core-check test --no-daemon --console=plain
+# 默认4个受控用例通过，未设置Demo环境的网络用例跳过；不是APK编译。
+# 一条命令启动隔离HTTPS Demo并执行全部5个必要用例（仓库根目录）：
+# .\v2\.venv\Scripts\python.exe -B v2/scripts/verify_android_navigation.py --java-home C:/path/to/jdk17 --all-core-tests
+# 包含选点/预览/确认/下一步/重复/完成；定位过期/拒绝、网络不确定后同步、紧急语音优先和停止。
+# Demo不调用真实高德，不读取个人位置；TTS输出是受控替身，不当作设备扬声器验收。
+# SDK仍缺时先显示项目内计划，不下载、不接受许可：
+# .\v2\scripts\prepare_android_sdk.ps1
+# 用户确认SDK许可后，方可执行（sdkmanager仍交互确认所需包的许可，不自动接受其他许可）：
+# .\v2\scripts\prepare_android_sdk.ps1 -Install -LicenseAcceptedByUser -JavaHome C:/path/to/jdk17
+# 工具19.0固定官方来源/摘要，SDK35/BuildTools34.0.0/platform-tools，全部在v2/.local/android-sdk。
+# 若已有受许可SDK，直接用check_android_environment.py --sdk路径，不必重新下载。
+# App实际构建（v2/android）：
+# .\gradlew.bat :app:testDebugUnitTest :app:assembleDebug --no-daemon --console=plain
+# 本轮App任务实际报SDK location not found，无APK；共享核心/HTTPS结果不能替代此项。
+# 安装/证书/USB调试由用户授权。设备未定时不声称真机/TalkBack/相机/定位/TTS已通过。
+# 服务端演示：python -B v2/scripts/run_fake_demo.py --navigation-demo --state-dir v2/.local/navigation-demo
+# adb -s SERIAL install -r v2/android/app/build/outputs/apk/debug/app-debug.apk （仓库根）
+# 用户在debug设备手动信任公开ca.crt；adb -s SERIAL reverse tcp:8443 tcp:8443。
+# App配置https://localhost:8443和测试访问令牌（非地图Key）；打开导航，搜索/选点后明确确认。
+# 真高德Web Key和可选签名私钥只放服务端私有配置，见v2/deploy/navigation.env.example。
+# 正常路线语音服从感知紧急语音；单引擎、无无界TTS队列、停止/过期/旧代次不播报。
+# 先保持手动推进；最后一步只是手动确认，不假装GPS自动到达或可安全通行。

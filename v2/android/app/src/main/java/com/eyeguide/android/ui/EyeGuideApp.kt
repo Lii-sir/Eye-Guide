@@ -31,6 +31,9 @@ fun EyeGuideScreen(
     onStartClick: () -> Unit,
     onStopClick: () -> Unit,
     onToggleMute: () -> Unit,
+    onOpenNavigation: () -> Unit = {},
+    navigationMessage: String? = null,
+    isMuted: Boolean = state.isMuted,
 ) {
     val isActive = state.lifecycle == AssistLifecycle.STARTING || state.lifecycle == AssistLifecycle.RUNNING
     // 操作固定在底部，内容可滚动；键盘及大字体不能把停止按钮挤出屏幕。
@@ -48,9 +51,9 @@ fun EyeGuideScreen(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         OutlinedButton(onClick = onToggleMute,
                             modifier = Modifier.weight(1f).heightIn(min = 68.dp).semantics {
-                                stateDescription = if (state.isMuted) "已静音" else "声音已开启"
+                                stateDescription = if (isMuted) "已静音" else "声音已开启"
                             }) {
-                            Text(if (state.isMuted) "取消静音" else "静音")
+                            Text(if (isMuted) "取消静音" else "静音")
                         }
                         Button(onClick = onStopClick,
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
@@ -65,6 +68,9 @@ fun EyeGuideScreen(
         Column(Modifier.fillMaxSize().padding(innerPadding).verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("EyeGuide 辅助（V2 联调）", style = MaterialTheme.typography.headlineSmall)
+            Button(onClick = onOpenNavigation, enabled = configApplied,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp)) { Text("打开路线导航") }
+            navigationMessage?.let { Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     // 仅稳定状态/错误主动播报，逐帧计数不进入 liveRegion。

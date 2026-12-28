@@ -48,14 +48,19 @@ class ApiFailure(val code: String, message: String, val retryable: Boolean) : IO
 class EyeGuideApiClient(
     private val baseUrlProvider: () -> String,
     private val tokenProvider: () -> String?,
-) : AssistApi {
+    private val httpClient: OkHttpClient = defaultHttpClient(),
+) : AssistApi, NavigationApi {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private val httpClient = OkHttpClient.Builder()
+    companion object {
+        fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+        .followRedirects(false)
+        .followSslRedirects(false)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .callTimeout(15, TimeUnit.SECONDS)
         .build()
+    }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private fun requireToken(): String = tokenProvider()?.takeIf { it.isNotBlank() }
@@ -76,6 +81,22 @@ class EyeGuideApiClient(
 
     override suspend fun getSettings(): SettingsView = execute(request("/api/v2/settings").get().build())
 
+    override suspend fun navigationStatus(): NavigationStatus = execute(request("/api/v2/navigation/status").get().build())
+    override suspend fun searchPlaces(request: PlaceSearch): PlaceResults =
+        postJson("/api/v2/navigation/places/search", json.encodeToString(request))
+    override suspend fun currentNavigation(deviceId: String): CurrentNavigation =
+        execute(request("/api/v2/navigation/current?device_id=${UUID.fromString(deviceId)}").get().build())
+    override suspend fun planRoute(request: PlanWalkingRoute, idempotencyKey: String): NavigationView =
+        postJson("/api/v2/navigation/routes", json.encodeToString(request), idempotencyKey)
+    override suspend fun getRoute(routeId: String): NavigationView =
+        execute(request("/api/v2/navigation/routes/${UUID.fromString(routeId)}").get().build())
+    override suspend fun routeAction(routeId: String, action: String, revision: Int): NavigationView {
+        require(action in setOf("confirm", "advance", "repeat"))
+        return postJson("/api/v2/navigation/routes/${UUID.fromString(routeId)}/$action", json.encodeToString(RouteRevision(revision)))
+    }
+    override suspend fun endRoute(routeId: String): NavigationView =
+        execute(request("/api/v2/navigation/routes/${UUID.fromString(routeId)}/end").post("".toRequestBody(jsonMediaType)).build())
+
     suspend fun updateSettings(update: SettingsUpdateRequest): SettingsView = execute(
         request("/api/v2/settings").put(json.encodeToString(update).toRequestBody(jsonMediaType)).build()
     )
@@ -91,7 +112,18 @@ class EyeGuideApiClient(
             else -> "HTTP_ERROR"
         }
         // 不把整段响应体、HTML、连接串或网络异常原文带进界面。
-        return ApiFailure(code, if (code == "MODEL_UNAVAILABLE") "感知模型尚未就绪或不可用，请检查服务加载和预热状态" else when (response.code) {
+        val navigationMessage = if (response.request.url.encodedPath.contains("/api/v2/navigation/")) when (code) {
+            "MAP_UNAVAILABLE" -> when {
+                error?.message?.contains("未找到") == true -> "没有找到步行路线，请更换起终点后重试"
+                error?.message?.contains("配额") == true -> "地图配额或频率受限，请稍后重试"
+                else -> "地图暂不可用，可检查网络后重试或联系维护者"
+            }
+            "LOCATION_UNAVAILABLE" -> "起点定位或设备时间无效，请检查后刷新定位并重新预览"
+            "ROUTE_EXPIRED", "NOT_FOUND" -> "路线已失效，请重新规划"
+            "REVISION_CONFLICT" -> "路线进度已改变，请同步后确认当前步骤"
+            else -> null
+        } else null
+        return ApiFailure(code, navigationMessage ?: if (code == "MODEL_UNAVAILABLE") "感知模型尚未就绪或不可用，请检查服务加载和预热状态" else when (response.code) {
             401 -> "登录已失效，请更新访问令牌后重试"
             403 -> "账户或设备无访问权限，请检查配置"
             409 -> "先前会话不可用，需要重新建立会话"
@@ -106,7 +138,7 @@ class EyeGuideApiClient(
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, error: IOException) {
-                    continuation.resumeWithException(error)
+                    if (continuation.isActive) continuation.resumeWithException(error)
                 }
                 override fun onResponse(call: Call, response: Response) {
                     try {
@@ -115,9 +147,9 @@ class EyeGuideApiClient(
                             if (!it.isSuccessful) throw httpFailure(it, body)
                             body
                         }
-                        continuation.resume(body)
+                        if (continuation.isActive) continuation.resume(body)
                     } catch (error: Exception) {
-                        continuation.resumeWithException(error)
+                        if (continuation.isActive) continuation.resumeWithException(error)
                     }
                 }
             })

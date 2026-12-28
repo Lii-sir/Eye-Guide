@@ -67,8 +67,8 @@ class AssistSessionController(
     }
 
     fun toggleMute() {
-        val muted = !_state.value.isMuted
-        if (muted) speaker.stop()
+        val muted = !(speaker.isMuted() ?: _state.value.isMuted)
+        speaker.setMuted(muted)
         _state.update { it.copy(isMuted = muted) }
     }
 
@@ -158,8 +158,8 @@ class AssistSessionController(
             catch (_: Exception) { null }
             if (!isCurrent(token)) return
             settings?.let { value ->
-                speaker.setRate(value.values.speechRate)
-                _state.update { it.copy(isMuted = !value.values.speechEnabled, speechRate = value.values.speechRate) }
+                speaker.applyPreferences(value.values.speechRate, value.values.speechEnabled)
+                _state.update { it.copy(isMuted = speaker.isMuted() ?: !value.values.speechEnabled, speechRate = value.values.speechRate) }
             }
             // 创建响应丢失保留键；拿到响应后若已停止，必须获取会话 ID 并清理。
             val key = pendingCreationKey ?: UUID.randomUUID().toString().also { pendingCreationKey = it }
@@ -230,7 +230,7 @@ class AssistSessionController(
             }
             lastResultSeq = message.seq
             val current = _state.value
-            val decision = alertDecider.evaluate(message, nowElapsedMs(), current.limits?.resultTtlMs ?: 500.0, current.isMuted)
+            val decision = alertDecider.evaluate(message, nowElapsedMs(), current.limits?.resultTtlMs ?: 500.0, speaker.isMuted() ?: current.isMuted)
             _state.update { it.copy(framesReceivedResults = it.framesReceivedResults + 1,
                 riskSummary = if (message.status == "expired" || decision.dropReason == "expired_ttl")
                     "结果已过期，当前提醒不可用" else if (message.status == "unavailable") "感知不可用" else message.risk?.summary,
