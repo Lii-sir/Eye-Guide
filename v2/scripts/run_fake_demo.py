@@ -7,6 +7,7 @@ from ipaddress import ip_address
 from pathlib import Path
 import argparse
 import json
+import sys
 import threading
 from uuid import uuid4
 
@@ -84,7 +85,8 @@ def prepare_tls(directory: Path) -> tuple[Path, Path, Path]:
 
 
 @contextmanager
-def demo_environment(directory: Path, *, process_worker: bool = False, vision_config=None, session_limits=None, test_identity_minutes=20):
+def demo_environment(directory: Path, *, process_worker: bool = False, vision_config=None, session_limits=None, test_identity_minutes=20,
+                     navigation_service=None):
     if not 1 <= test_identity_minutes <= 180:
         raise ValueError("本机测试身份期限需在1—180分钟内；不影响生产身份配置")
     directory.mkdir(parents=True, exist_ok=True)
@@ -129,7 +131,7 @@ def demo_environment(directory: Path, *, process_worker: bool = False, vision_co
         verifier = JwtAccessTokenVerifier(ISSUER, AUDIENCE, f"http://127.0.0.1:{jwks.server_port}/jwks")
         if vision_config is not None:
             app = create_app(database, verifier, vision_config=vision_config, session_limits=session_limits,
-                             diagnostics_path=directory / "runtime-diagnostics.json")
+                             diagnostics_path=directory / "runtime-diagnostics.json", navigation_service=navigation_service)
         elif process_worker:
             worker = ProcessVisionWorker(DemoVision, WorkerPolicy.from_environment(
                 max_sessions=2, max_frame_bytes=1_500_000), backend="fake")
@@ -137,7 +139,8 @@ def demo_environment(directory: Path, *, process_worker: bool = False, vision_co
         else:
             manager = SessionManager(DemoVision, SystemClock())
         if vision_config is None:
-            app = create_app(database, verifier, manager, diagnostics_path=directory / "runtime-diagnostics.json")
+            app = create_app(database, verifier, manager, diagnostics_path=directory / "runtime-diagnostics.json",
+                             navigation_service=navigation_service)
         yield app, ca_path, cert_path, key_path
     finally:
         database.close()
@@ -147,6 +150,9 @@ def demo_environment(directory: Path, *, process_worker: bool = False, vision_co
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(
         description="仅限本机的已鉴权 HTTPS Fake 联调服务",
         epilog="从 v2 执行 uv run python scripts/run_fake_demo.py。Android 仅用 debug APK，"
@@ -157,11 +163,17 @@ def main():
     parser.add_argument("--port", type=int, default=8443)
     parser.add_argument("--state-dir", type=Path, default=PROJECT / ".local" / "fake-demo")
     parser.add_argument("--process-worker", action="store_true", help="使用受控独立进程执行 Fake，保留同样的模拟语音")
+    parser.add_argument("--navigation-demo", action="store_true", help="显式启用演示选点/步行路线，不调用真实高德")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("端口必须在 1—65535 范围内")
     directory = args.state_dir.resolve()
-    with demo_environment(directory, process_worker=args.process_worker) as (app, ca, cert, key):
+    navigation = None
+    if args.navigation_demo:
+        from eyeguide.adapters.amap_walking import DemoWalking
+        from eyeguide.application.navigation_service import NavigationService
+        navigation = NavigationService(DemoWalking(), SystemClock())
+    with demo_environment(directory, process_worker=args.process_worker, navigation_service=navigation) as (app, ca, cert, key):
         print(f"HTTPS Fake: https://localhost:{args.port}（仅监听 127.0.0.1）", flush=True)
         print(f"联调 CA: {ca}；两用户测试令牌: {directory / 'demo-a.token'}、{directory / 'demo-b.token'}", flush=True)
         print("令牌有效期 20 分钟；不输出令牌内容，不注册真实账户，不将此入口用于公网部署。", flush=True)

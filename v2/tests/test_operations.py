@@ -72,6 +72,10 @@ class OperationsTests(unittest.TestCase):
             production = preflight("production", check_connections=False)
             self.assertFalse(production["ready_to_launch"])
             self.assertFalse(next(c for c in production["checks"] if c["name"] == "production_real_backend")["ok"])
+            os.environ["EYEGUIDE_NAVIGATION_PROVIDER"] = "amap"
+            os.environ["EYEGUIDE_AMAP_WEB_API_KEY"] = "CHANGE_ME"
+            no_map_key = preflight("production", check_connections=False)
+            self.assertFalse(next(c for c in no_map_key["checks"] if c["name"] == "amap_web_key")["ok"])
             config = Path(directory) / "config.env"
             config.write_text('EYEGUIDE_PORT=8443\nEYEGUIDE_RUN_DIR="literal-$value"\n', encoding="utf-8")
             load_configuration(config)

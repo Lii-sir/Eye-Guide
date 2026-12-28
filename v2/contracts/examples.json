@@ -123,6 +123,54 @@
           "retryable": true
         }
       }
+    },
+    {
+      "model": "NavigationStatus",
+      "value": {
+        "configured": false,
+        "detail": "disabled",
+        "is_demo": false,
+        "progress_mode": "manual",
+        "provider": "disabled"
+      }
+    },
+    {
+      "model": "PlaceSearch",
+      "value": {
+        "city": "北京市",
+        "keywords": "演示目的地"
+      }
+    },
+    {
+      "model": "RouteRevision",
+      "value": {
+        "expected_revision": 0
+      }
+    },
+    {
+      "model": "PlanWalkingRoute",
+      "value": {
+        "destination": {
+          "address": "非真实路线",
+          "name": "演示终点",
+          "place_id": "demo-end",
+          "point": {
+            "coordinate_system": "gcj02",
+            "latitude": 39.901,
+            "longitude": 116.401
+          }
+        },
+        "device_id": "00000000-0000-0000-0000-000000000002",
+        "origin": {
+          "label": "演示起点",
+          "point": {
+            "coordinate_system": "gcj02",
+            "latitude": 39.9,
+            "longitude": 116.4
+          },
+          "source": "manual"
+        }
+      }
     }
   ],
   "server_messages": [

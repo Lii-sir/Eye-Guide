@@ -1,4 +1,4 @@
-"""从统一 Python 模型导出 P0 契约，供两端审查与自动化校验使用。"""
+"""从统一 Python 模型导出已鉴权V2契约，供两端审查与校验使用。"""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from pathlib import Path
 from pydantic.json_schema import models_json_schema
 
 from eyeguide.contracts import models
+from eyeguide.contracts import navigation as nav
 from eyeguide.contracts.examples import build_examples
 
 
@@ -16,6 +17,8 @@ HTTP_MODELS = (
     models.UserView, models.RegisterDevice, models.DeviceView, models.SettingsUpdate,
     models.SettingsView, models.CreateSession, models.SessionView, models.SessionPage,
     models.StopSession, models.ErrorResponse,
+    nav.NavigationStatus, nav.PlaceSearch, nav.PlaceResults, nav.PlanWalkingRoute,
+    nav.RouteRevision, nav.NavigationView, nav.CurrentNavigation,
 )
 CONTRACT_DIR = Path(__file__).resolve().parents[3] / "contracts"
 
@@ -25,7 +28,7 @@ def build_openapi() -> dict:
     refs, definitions = models_json_schema(
         [(model, "validation") for model in HTTP_MODELS], ref_template="#/components/schemas/{model}"
     )
-    # 该列表声明下一阶段需要实现的操作，不代表这些接口当前已经可调用。
+    # 已鉴权入口实现这些操作；环境/实机验收状态另行记录。
     operations = (
         ("get", "/api/v2/me", None, models.UserView, 200),
         ("post", "/api/v2/devices", models.RegisterDevice, models.DeviceView, 200),
@@ -36,6 +39,15 @@ def build_openapi() -> dict:
         ("get", "/api/v2/assist-sessions", None, models.SessionPage, 200),
         ("get", "/api/v2/assist-sessions/{session_id}", None, models.SessionView, 200),
         ("post", "/api/v2/assist-sessions/{session_id}/stop", models.StopSession, models.SessionView, 200),
+        ("get", "/api/v2/navigation/status", None, nav.NavigationStatus, 200),
+        ("post", "/api/v2/navigation/places/search", nav.PlaceSearch, nav.PlaceResults, 200),
+        ("get", "/api/v2/navigation/current", None, nav.CurrentNavigation, 200),
+        ("post", "/api/v2/navigation/routes", nav.PlanWalkingRoute, nav.NavigationView, 201),
+        ("get", "/api/v2/navigation/routes/{route_id}", None, nav.NavigationView, 200),
+        ("post", "/api/v2/navigation/routes/{route_id}/confirm", nav.RouteRevision, nav.NavigationView, 200),
+        ("post", "/api/v2/navigation/routes/{route_id}/advance", nav.RouteRevision, nav.NavigationView, 200),
+        ("post", "/api/v2/navigation/routes/{route_id}/repeat", nav.RouteRevision, nav.NavigationView, 200),
+        ("post", "/api/v2/navigation/routes/{route_id}/end", None, nav.NavigationView, 200),
     )
     paths: dict = {}
     for method, path, request_model, response_model, status_code in operations:
@@ -54,13 +66,13 @@ def build_openapi() -> dict:
                 },
             }
         parameters = []
-        for parameter in ("device_id", "session_id"):
+        for parameter in ("device_id", "session_id", "route_id"):
             if "{" + parameter + "}" in path:
                 parameters.append({
                     "name": parameter, "in": "path", "required": True,
                     "schema": {"type": "string", "format": "uuid"},
                 })
-        if method == "post" and path == "/api/v2/assist-sessions":
+        if method == "post" and path in ("/api/v2/assist-sessions", "/api/v2/navigation/routes"):
             # 契约要求幂等键；键的存储、请求摘要比较和事务提交由 P1 承担。
             parameters.append({
                 "name": "Idempotency-Key", "in": "header", "required": True,
@@ -71,6 +83,9 @@ def build_openapi() -> dict:
                 {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20}},
                 {"name": "cursor", "in": "query", "schema": {"type": "string", "maxLength": 256}},
             ])
+        if method == "get" and path == "/api/v2/navigation/current":
+            parameters.append({"name": "device_id", "in": "query", "required": True,
+                               "schema": {"type": "string", "format": "uuid"}})
         if parameters:
             operation["parameters"] = parameters
         if request_model is not None:
@@ -81,14 +96,14 @@ def build_openapi() -> dict:
     return {
         "openapi": "3.1.0",
         "info": {"title": "EyeGuide Android/server contract", "version": "2.0.0",
-                 "description": "P0 contract only. These routes are not implemented by the legacy Fake API."},
+                 "description": "Authenticated V2 API contract. Real-device/provider acceptance is tracked separately."},
         "servers": [{"url": "https://api.example.invalid"}],
         "security": [{"accessToken": []}],
         "paths": paths,
         "components": {"schemas": definitions["$defs"], "securitySchemes": {
             "accessToken": {"type": "http", "scheme": "bearer", "description": "Validated OIDC access token; never an ID token or a URL query parameter."},
         }},
-        "x-implementation-status": "contract-only",
+        "x-implementation-status": "implemented-v2-authenticated",
         "x-websocket": {
             "path": "/api/v2/assist-sessions/{session_id}/stream",
             "authentication": "Authorization: Bearer access_token",
@@ -114,7 +129,7 @@ def render_document(document: dict) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Export or check the P0 protocol contracts")
+    parser = argparse.ArgumentParser(description="Export or check the versioned V2 protocol contracts")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--stdout", action="store_true")
@@ -137,7 +152,7 @@ def main() -> int:
     CONTRACT_DIR.mkdir(parents=True, exist_ok=True)
     for name, document in documents.items():
         (CONTRACT_DIR / name).write_text(render_document(document), encoding="utf-8")
-    print("Exported four P0 contract artifacts")
+    print("Exported four V2 contract artifacts")
     return 0
 
 

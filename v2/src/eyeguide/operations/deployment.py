@@ -108,6 +108,12 @@ def preflight(profile, *, check_connections=True):
           "工作器启动/推理/重启期限配置必须有效")
     vision = None
     if profile == "production":
+        navigation_provider = os.environ.get("EYEGUIDE_NAVIGATION_PROVIDER", "disabled")
+        check("navigation_provider", lambda: require(navigation_provider in ("disabled", "amap")),
+              "生产地图只能 disabled/amap；演示不可用于生产")
+        if navigation_provider == "amap":
+            check("amap_web_key", lambda: require(os.environ.get("EYEGUIDE_AMAP_WEB_API_KEY", "").strip() not in ("", "CHANGE_ME")),
+                  "配置实际高德Web服务Key；不放入Android应用或日志")
         check("dependency:psycopg", lambda: require(importlib.util.find_spec("psycopg")), "安装锁定的 PostgreSQL 后端驱动")
         if not check_connections:
             checks.append({"name": "production_network", "ok": False,

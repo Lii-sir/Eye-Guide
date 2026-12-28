@@ -20,7 +20,10 @@
             "REVISION_CONFLICT",
             "IDEMPOTENCY_CONFLICT",
             "MODEL_UNAVAILABLE",
-            "INTERNAL_ERROR"
+            "INTERNAL_ERROR",
+            "MAP_UNAVAILABLE",
+            "LOCATION_UNAVAILABLE",
+            "ROUTE_EXPIRED"
           ],
           "title": "Code",
           "type": "string"

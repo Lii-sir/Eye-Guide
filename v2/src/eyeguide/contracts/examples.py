@@ -61,7 +61,7 @@ def build_examples() -> dict:
         "reasons": ["obstacle_detected", "bbox_priority", "relative_order_only", "blind_not_detected"],
         "primary_detection_index": 0, "evidence": [{"detection_index": 0, "confidence": .9,
         "visual_level": "high", "box_overlap": 0.0, "road_overlap": 0.0, "relative_depth": .25}]}
-    return {
+    document = {
         "http_models": [
             {"model": "UserView", "value": {"user_id": user_id, "state": "active"}},
             {"model": "RegisterDevice", "value": {
@@ -100,3 +100,15 @@ def build_examples() -> dict:
             fusion,
         ],
     }
+    document["http_models"].extend([
+        {"model": "NavigationStatus", "value": {"provider": "disabled", "configured": False, "is_demo": False,
+                                                "detail": "disabled", "progress_mode": "manual"}},
+        {"model": "PlaceSearch", "value": {"keywords": "演示目的地", "city": "北京市"}},
+        {"model": "RouteRevision", "value": {"expected_revision": 0}},
+        {"model": "PlanWalkingRoute", "value": {"device_id": device_id,
+            "origin": {"label": "演示起点", "source": "manual", "point": {
+                "longitude": 116.4, "latitude": 39.9, "coordinate_system": "gcj02"}},
+            "destination": {"place_id": "demo-end", "name": "演示终点", "address": "非真实路线",
+                "point": {"longitude": 116.401, "latitude": 39.901, "coordinate_system": "gcj02"}}}},
+    ])
+    return document

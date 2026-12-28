@@ -44,6 +44,8 @@ from eyeguide.runtime.session_manager import SessionManager
 from eyeguide.runtime.session_finalizers import SessionFinalizers
 from eyeguide.runtime.inference_worker import ProcessVisionWorker, WorkerPolicy
 from eyeguide.runtime.diagnostics import RuntimeDiagnostics, publish_snapshots
+from eyeguide.entrypoints.api.navigation_config import build_navigation_service
+from eyeguide.entrypoints.api.navigation import build_navigation_router
 
 
 def create_app(
@@ -59,6 +61,7 @@ def create_app(
     instance_policy: InstanceLeasePolicy | None = None,
     vision_config: VisionConfig | None = None,
     diagnostics_path=None,
+    navigation_service=None,
 ) -> FastAPI:
     """通过 --factory 启动；测试必须显式注入数据库与验证器，不能靠环境绕过鉴权。"""
     owns_database = database is None
@@ -69,6 +72,7 @@ def create_app(
         verifier = verifier or JwtAccessTokenVerifier(config.issuer, config.audience, config.jwks_url)
     service = IdentityService(database)
     clock = clock or SystemClock()
+    navigation = navigation_service or build_navigation_service(clock)
     resources = ResourceBudget(resource_limits or ResourceLimits())
     if session_manager is None:
         vision = vision_config or VisionConfig.from_environment()
@@ -109,6 +113,7 @@ def create_app(
             except SQLAlchemyError:
                 # 后台任务登记已记录脱敏失败；后续周期重试，接口自身仍执行期限检查。
                 pass
+            navigation.expire()
 
     async def renew_loop():
         while True:
@@ -139,6 +144,7 @@ def create_app(
             yield
         finally:
             instances.closing = True
+            navigation.close()
             if sweeper is not None:
                 sweeper.cancel()
                 await asyncio.gather(sweeper, return_exceptions=True)
@@ -205,6 +211,7 @@ def create_app(
     app.state.session_manager = manager
     app.state.diagnostics = diagnostics
     app.state.diagnostic_snapshot = diagnostic_snapshot
+    app.state.navigation_service = navigation
 
     @app.get("/healthz", include_in_schema=False)
     def health_status():
@@ -223,7 +230,7 @@ def create_app(
         ))
         diagnostics.error(diagnostic_code or code, "storage" if diagnostic_code == "STORAGE_UNAVAILABLE" else "http",
                           request_id=body.error.request_id)
-        headers = {"WWW-Authenticate": "Bearer"} if status == 401 else None
+        headers = {"WWW-Authenticate": "Bearer"} if status == 401 else {"Retry-After": "1"} if status == 429 else None
         return JSONResponse(body.model_dump(mode="json"), status_code=status, headers=headers)
 
     @app.exception_handler(IdentityError)
@@ -234,6 +241,7 @@ def create_app(
                   "IDEMPOTENCY_CONFLICT": 409, "BAD_MESSAGE": 400}.get(
                       error.code, 503 if error.retryable else 500
                   )
+        status = {"BUSY": 429, "MAP_UNAVAILABLE": 503, "LOCATION_UNAVAILABLE": 409, "ROUTE_EXPIRED": 409}.get(error.code, status)
         return error_response(request, status, error.code, error.message, error.retryable)
 
     @app.exception_handler(RequestValidationError)
@@ -266,6 +274,7 @@ def create_app(
     @app.post("/api/v2/devices/{device_id}/revoke", response_model=DeviceView)
     def revoke_device(device_id: UUID, identity: VerifiedIdentity = Depends(current_identity)) -> DeviceView:
         device = service.revoke_device(identity, device_id)
+        navigation.forget_device(device.user_id, device.device_id)
         return DeviceView(device_id=device.device_id, user_id=device.user_id, state=device.state)
 
     @app.get("/api/v2/settings", response_model=SettingsView)
@@ -324,4 +333,5 @@ def create_app(
         )
     )
 
+    app.include_router(build_navigation_router(navigation, service, current_identity, instances, clock))
     return app
