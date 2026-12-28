@@ -64,7 +64,7 @@ def realm(client_redirect, logout_redirect, username, password):
 
 
 class Keycloak:
-    def __init__(self, root, args, realm_file):
+    def __init__(self, root, args, realm_file, *, database_settings=None):
         self.root = root
         self.port = port(); self.base = "https://localhost:"+str(self.port)
         self.issuer = self.base+"/realms/eyeguide-test"
@@ -86,6 +86,9 @@ class Keycloak:
             KC_HTTP_ENABLED="false", KC_HTTP_HOST="127.0.0.1", KC_HTTPS_PORT=str(self.port),
             KC_HOSTNAME=self.base, KC_HTTPS_CERTIFICATE_FILE=str(cert), KC_HTTPS_CERTIFICATE_KEY_FILE=str(key),
             KC_LOG_LEVEL="warn", KC_HEALTH_ENABLED="false", KC_METRICS_ENABLED="false")
+        if database_settings is not None:
+            # 候选组合入口可复用真实独立PG库；原单项验证默认dev-file行为不变。
+            self.environment.update(database_settings)
         self.process = None
         self.log = (root/"keycloak.log").open("ab")
         self.execute(["import", "--file", str(realm_file)])

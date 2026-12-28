@@ -12,6 +12,18 @@ sys.dont_write_bytecode = True
 os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
 
+def configure_runtime(root):
+    """所有真实服务入口共用的项目缓存边界；不加载模型、不迁移数据库。"""
+    os.environ["EYEGUIDE_CACHE_DIR"] = str(root / "cache")
+    for key, folder in {"YOLO_CONFIG_DIR": "ultralytics", "MPLCONFIGDIR": "matplotlib", "TORCH_HOME": "torch",
+                        "CUDA_CACHE_PATH": "cuda"}.items():
+        path = root / "cache" / folder
+        path.mkdir(parents=True, exist_ok=True)
+        os.environ[key] = str(path)
+    os.environ["YOLO_AUTOINSTALL"] = "false"
+    os.environ["YOLO_OFFLINE"] = "true"
+
+
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -32,14 +44,7 @@ def main():
             return 0
         root = Path(result["run_dir"])
         root.mkdir(parents=True, exist_ok=True)
-        os.environ["EYEGUIDE_CACHE_DIR"] = str(root / "cache")
-        for key, folder in {"YOLO_CONFIG_DIR": "ultralytics", "MPLCONFIGDIR": "matplotlib", "TORCH_HOME": "torch",
-                            "CUDA_CACHE_PATH": "cuda"}.items():
-            path = root / "cache" / folder
-            path.mkdir(parents=True, exist_ok=True)
-            os.environ[key] = str(path)
-        os.environ["YOLO_AUTOINSTALL"] = "false"
-        os.environ["YOLO_OFFLINE"] = "true"
+        configure_runtime(root)
         if args.profile == "production":
             os.environ.setdefault("EYEGUIDE_DIAGNOSTICS_FILE", str(root / "runtime-diagnostics.json"))
             os.chdir(root)

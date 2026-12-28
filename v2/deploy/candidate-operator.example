@@ -1,0 +1,63 @@
+# 本机候选统一入口：真实PG(业务/IdP各自新库)+真实Keycloak+真实三模型+同一预检/诊断。
+# 运行环境：项目.venv-service Python3.10；依赖锁不变，只读兼容AI环境。
+# 已准备资源直接复用，不重复下载/安装/跑故障、压力或备份矩阵：
+# PostgreSQL17.12工具、Keycloak26.8.4、Temurin25.0.5.1+2及批准模型路径见candidate.env.example。
+#
+# 1 启动，必须全新目录，前台监督；默认地图disabled，不复制V1资产：
+# .\v2\.venv-service\Scripts\python.exe -B v2/scripts/candidate.py start --run-dir v2/.local/candidates/NEW
+# 可用--config 私有.env指定其他批准本地模型/设备；资产相对路径从仓库根解析。
+# --pg-bin / --keycloak / --java可指定已有批准工具。入口不安装工具、不连接已有PG/IdP。
+# 只在v2/.local/candidates内建私有目录，覆盖本进程继承的数据库/issuer/监听目标。
+# 启动顺序：共享依赖/资产检查→PG TLS/新库/角色/迁移→Keycloak独立PG库→
+# 共用生产预检(以本地生成配置运行，不等于生产认证)→模型加载/预热→ready。
+# 未到ready不启动采集。加载/预热失败明确failed并回滚本轮自有资源，不回退Fake。
+#
+# 2 另一个终端看状态，共用diagnose_service，检查API健康/模型与PG就绪、IdP HTTPS：
+# .\v2\.venv-service\Scripts\python.exe -B v2/scripts/candidate.py status --run-dir v2/.local/candidates/NEW
+# 模型就绪不代表每帧都在500ms内；healthz不替代readyz。status显示verification独立结果。
+#
+# 3 必要时做一次组合验收；正常使用不循环运行、不做基准：
+# .\v2\.venv-service\Scripts\python.exe -B v2/scripts/candidate.py verify --run-dir v2/.local/candidates/NEW
+# 标准真实IdP Code+S256 PKCE合成用户→/me→真实PG会话→两张本地样本真实三模型→停止/摘要。
+# 验证器只对自己创建的合成用户模拟浏览器HTTP表单，不是password grant或伪签JWT。
+# 500ms不变，过期/未知不播报，不把相对深度当米数；encoded_to_result不是手机采集时延。
+# 回放结果在verification.json；没有图像或token输出。all_frames_timely只描述两帧，不是P4整体达标。
+# 也可start --verify就绪后做一次验收并保持运行；默认分开verify，便于只定向复查客户端。
+#
+# 4 统一停止（或启动终端Ctrl+C）：
+# .\v2\.venv-service\Scripts\python.exe -B v2/scripts/candidate.py stop --run-dir v2/.local/candidates/NEW
+# 私有stop.request由原监督进程消费：API/真实推理与摘要收尾→IdP→PG。
+# 不开放管理HTTP接口、不按进程名杀进程；确认stopped/owned_services_stopped=true/无cleanup_errors。
+# stop最多等待45秒，超时只报告pending，不假报已停止；初始化期间会等待当前有限启动步骤收尾。
+# 强制杀监督进程/SIGKILL不在本轮验收内；stale状态不要强杀未知PID，核对启动终端和本目录记录。
+#
+# 私有目录（不得放Web静态目录或上传）：
+# candidate.json/verification.json/preflight.json/dependencies.json：非秘密状态/验收证据。
+# service.env：实际app DB口令/模型与TLS路径；idp-private.json：IdP DB口令，必须私有。
+# postgres/data：PG持久数据，含两套库；idp：IdP CA/日志；api：服务CA/诊断；cache：模型缓存。
+# synthetic-user.json：测试口令，仅在IdP浏览器输入，不发聊天/issue，不在App输入；停止时删除。
+# 目录ACL只限当前用户；不改系统PATH、防火墙、服务或信任库。停止后保留私有数据供审查。
+# start拒绝复用现有目录/覆盖旧库；旧数据要迁移请走已有backup/inspect/新目标restore，不手动盖库。
+# 这不是已完成公网生产部署：正式常驻运行沿用run_service.py及现有生产部署/回退说明。
+#
+# 地图：默认disabled。--map-demo显式模拟路线，消息带is_demo=true，不能冒充高德。
+# 真实amap需在受限配置/环境提供EYEGUIDE_AMAP_WEB_API_KEY(可选签名secret)，不能发明文。
+# 未提供Key不启用amap；configured_not_verified不代表已验路线权限/坐标质量。
+# 高德自动推进仍保持禁用，缺可靠同系定位与相邻道路证据不能开放。
+#
+# 手机最少路径（SDK/设备具备后；当前均未验，不自行安装SDK/更改可达范围）：
+# 在候选目录读取candidate.json的api_base和issuer端口；
+# adb reverse tcp:API端口 tcp:API端口
+# adb reverse tcp:IdP端口 tcp:IdP端口
+# 保持issuer原样https://localhost，不能只改成10.0.2.2而改变issuer身份。
+# 用户在debug设备/浏览器显式信任本次api和IdP两份公开ca.crt，绝不复制server.key/DB或跳过TLS错误。
+# App填API/issuer→外部系统浏览器合成用户→开始前台辅助→语音/停止；release只信任正式策略。
+# 若需LAN/公网，先明确地址/域名、证书SAN/issuer、认证与防火墙边界并另行确认；本入口固定回环。
+#
+# 进入实机验收前统一待办（不索要密钥原文）：
+# - 用户确认Android SDK许可与项目内安装；之后才构建debug APK。
+# - 目标Android型号/系统、可用设备、USB调试手动授权；TalkBack/中文TTS与网络场景。
+# - debug本地CA的用户信任，或真实生产域名/证书、服务器/可信IdP运维配置。
+# - 如需真实导航，申请高德Web服务Key，仅给受限配置文件路径，不在聊天贴Key。
+# - 首批受控场景/网络、实际延迟与识别质量/功耗验收标准。
+# 独立核心已收敛：下一阶段等待上述实机资源，不继续追加后端小任务或重复已完成矩阵。
