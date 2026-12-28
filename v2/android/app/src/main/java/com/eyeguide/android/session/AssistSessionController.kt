@@ -66,6 +66,22 @@ class AssistSessionController(
             lastStatusText = "已就绪，点击开始辅助", lastErrorMessage = null) }
     }
 
+    fun markSignedOut() {
+        if (released) return
+        stopAssist("client_error")
+        registeredDeviceId = null
+        _state.update { it.copy(lifecycle = AssistLifecycle.SIGNED_OUT, lastStatusText = "请先登录身份服务",
+            lastErrorMessage = null) }
+    }
+
+    fun accessTokenRenewed(owner: LifecycleOwner) {
+        if (!wantsAssist || released) return
+        if (!owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) { stopAssist("app_background"); return }
+        // WSS握手绑定旧令牌：停掉旧采集后再创建新会话，不在旧连接上伪装已更新授权。
+        reconnectAttempts = 0
+        reconnect(generation, owner, "登录授权已更新，正在重新建立辅助会话", credentialRenewal = true)
+    }
+
     fun toggleMute() {
         val muted = !(speaker.isMuted() ?: _state.value.isMuted)
         speaker.setMuted(muted)
@@ -330,7 +346,7 @@ class AssistSessionController(
         else reconnect(token, owner, (error as? ApiFailure)?.message ?: "网络连接中断，请检查网络")
     }
 
-    private fun reconnect(token: Long, owner: LifecycleOwner, reason: String) {
+    private fun reconnect(token: Long, owner: LifecycleOwner, reason: String, credentialRenewal: Boolean = false) {
         if (!isCurrent(token)) return
         clearAttempt("client_error")
         if (reconnectAttempts >= 3) {
@@ -340,7 +356,8 @@ class AssistSessionController(
         val waitMs = 1_000L shl reconnectAttempts++
         val nextToken = generation
         _state.update { it.copy(lifecycle = AssistLifecycle.STARTING, cloudConnection = CloudConnectionState.RECONNECTING,
-            lastStatusText = "连接中断，正在重连（第 $reconnectAttempts/3 次）…", lastErrorMessage = reason) }
+            lastStatusText = if (credentialRenewal) "授权已更新，正在建立新的辅助会话…" else "连接中断，正在重连（第 $reconnectAttempts/3 次）…",
+            lastErrorMessage = if (credentialRenewal) null else reason) }
         reconnectJob = scope.launch {
             delay(waitMs)
             if (isCurrent(nextToken)) connectJob = scope.launch { connectFlow(nextToken, owner) }

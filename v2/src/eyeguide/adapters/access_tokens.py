@@ -1,6 +1,7 @@
 """验证标准 JWT access token；不签发令牌、不处理密码，也不接受 ID token。"""
 
 import math
+import ssl
 
 import jwt
 from jwt import PyJWKClient
@@ -12,11 +13,12 @@ from eyeguide.domain.identity import IdentityError, VerifiedIdentity
 class JwtAccessTokenVerifier:
     """当前支持 RFC 9068 的 RS256 access token，提供方必须满足该配置约定。"""
 
-    def __init__(self, issuer: str, audience: str, jwks_url: str) -> None:
+    def __init__(self, issuer: str, audience: str, jwks_url: str, *, ca_file: str | None = None) -> None:
         self._issuer = issuer
         self._audience = audience
         # 密钥地址来自可信部署配置，而不是令牌中自带的 jku/x5u。
-        self._keys = PyJWKClient(jwks_url, cache_jwk_set=True, lifespan=300, timeout=5)
+        context = ssl.create_default_context(cafile=ca_file) if ca_file else None
+        self._keys = PyJWKClient(jwks_url, cache_jwk_set=True, lifespan=300, timeout=5, ssl_context=context)
 
     def verify(self, token: str) -> VerifiedIdentity:
         if len(token) > 16_384:

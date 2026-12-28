@@ -155,7 +155,7 @@ def preflight(profile, *, check_connections=True):
                     engine.dispose()
             check("database_revision", database_check, "检查数据库可达、权限及迁移版本；启动不自动迁移")
             def jwks_check():
-                with build_opener(ProxyHandler({}), HTTPSHandler(context=ssl.create_default_context()), NoRedirect()).open(service.jwks_url, timeout=5) as response:
+                with build_opener(ProxyHandler({}), HTTPSHandler(context=ssl.create_default_context(cafile=service.oidc_ca_file)), NoRedirect()).open(service.jwks_url, timeout=5) as response:
                     value = response.read(262145)
                 if len(value) > 262144 or not json.loads(value).get("keys"):
                     raise ValueError("JWKS missing")

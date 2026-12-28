@@ -34,6 +34,8 @@ fun EyeGuideScreen(
     onOpenNavigation: () -> Unit = {},
     navigationMessage: String? = null,
     isMuted: Boolean = state.isMuted,
+    showDevelopmentCredentials: Boolean = false,
+    authenticationContent: @Composable () -> Unit = {},
 ) {
     val isActive = state.lifecycle == AssistLifecycle.STARTING || state.lifecycle == AssistLifecycle.RUNNING
     // 操作固定在底部，内容可滚动；键盘及大字体不能把停止按钮挤出屏幕。
@@ -67,7 +69,8 @@ fun EyeGuideScreen(
     ) { innerPadding ->
         Column(Modifier.fillMaxSize().padding(innerPadding).verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text("EyeGuide 辅助（V2 联调）", style = MaterialTheme.typography.headlineSmall)
+            Text("EyeGuide 辅助", style = MaterialTheme.typography.headlineSmall)
+            authenticationContent()
             Button(onClick = onOpenNavigation, enabled = configApplied,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp)) { Text("打开路线导航") }
             navigationMessage?.let { Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
@@ -90,7 +93,7 @@ fun EyeGuideScreen(
                     }
                 }
             }
-            if (!isActive) {
+            if (!isActive && showDevelopmentCredentials) {
                 OutlinedTextField(value = serverUrl, onValueChange = onServerUrlChange,
                     label = { Text("HTTPS 后端地址") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),

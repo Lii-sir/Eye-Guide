@@ -70,6 +70,14 @@ class EyeGuideApiClient(
         .url("${baseUrlProvider().trim().trimEnd('/')}$path")
         .header("Authorization", "Bearer ${requireToken()}")
 
+    suspend fun verifyLoginToken(base: String, candidate: String): String {
+        val request = Request.Builder().url(base.trimEnd('/')+"/api/v2/me")
+            .header("Authorization", "Bearer $candidate").get().build()
+        val user: com.eyeguide.android.protocol.AuthenticatedUser = execute(request)
+        require(user.state == "active")
+        return UUID.fromString(user.userId).toString()
+    }
+
     override suspend fun registerDevice(request: RegisterDeviceRequest): DeviceView =
         postJson("/api/v2/devices", json.encodeToString(request))
 

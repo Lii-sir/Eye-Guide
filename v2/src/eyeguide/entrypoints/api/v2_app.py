@@ -69,7 +69,7 @@ def create_app(
     if database is None or verifier is None:
         config = ServiceConfig.from_environment()
         database = database or IdentityDatabase(config.database_url)
-        verifier = verifier or JwtAccessTokenVerifier(config.issuer, config.audience, config.jwks_url)
+        verifier = verifier or JwtAccessTokenVerifier(config.issuer, config.audience, config.jwks_url, ca_file=config.oidc_ca_file)
     service = IdentityService(database)
     clock = clock or SystemClock()
     navigation = navigation_service or build_navigation_service(clock)

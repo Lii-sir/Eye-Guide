@@ -15,10 +15,12 @@ sourceSets {
             "com/eyeguide/android/network/NavigationApi.kt", "com/eyeguide/android/location/LocationPort.kt",
             "com/eyeguide/android/navigation/NavigationController.kt", "com/eyeguide/android/speech/AssistSpeaker.kt",
             "com/eyeguide/android/speech/SpeechArbiter.kt")
+        kotlin.include("com/eyeguide/android/auth/OidcSession.kt")
     }
     test {
         kotlin.srcDir("../app/src/test/java")
         kotlin.include("com/eyeguide/android/navigation/**", "com/eyeguide/android/speech/SpeechArbiterTest.kt")
+        kotlin.include("com/eyeguide/android/auth/**")
     }
 }
 dependencies {

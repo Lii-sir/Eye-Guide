@@ -16,6 +16,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.2.0"
+        manifestPlaceholders["appAuthRedirectScheme"] = "com.eyeguide.android"
 
         // 默认只服从服务端原有尺寸边界；低延迟试验需显式传 -PeyeguideCaptureMaxEdge=960。
         val captureMaxEdge = providers.gradleProperty("eyeguideCaptureMaxEdge").orElse("1920").get().toInt()
@@ -66,6 +67,8 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    // 标准原生OIDC；固定版本，浏览器授权与PKCE/nonce交给成熟组件。
+    implementation("net.openid:appauth:0.11.1")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")

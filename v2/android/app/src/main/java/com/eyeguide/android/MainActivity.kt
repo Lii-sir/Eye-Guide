@@ -31,18 +31,26 @@ import com.eyeguide.android.location.AndroidLocationReader
 import com.eyeguide.android.navigation.NavigationController
 import com.eyeguide.android.ui.NavigationScreen
 import com.eyeguide.android.ui.EyeGuideScreen
+import com.eyeguide.android.auth.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
     private var serverUrl: String = "https://localhost:8443"
     private var accessToken: String = ""
+    private var tokenInput by mutableStateOf("")
+    private var developerReady by mutableStateOf(false)
+    private lateinit var authentication: OidcSession
+    private lateinit var loginProvider: AppAuthLoginProvider
     private lateinit var controller: AssistSessionController
     private lateinit var navigation: NavigationController
     private lateinit var speech: SpeechArbiter
     private var showNavigation by mutableStateOf(false)
     private var startAfterPermission = false
     private var locationAfterPermission = false
+    private val loginLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (::loginProvider.isInitialized) loginProvider.onBrowserResult(it.data)
+    }
 
     private val locationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -70,6 +78,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         val prefs = getSharedPreferences("eyeguide_local", Context.MODE_PRIVATE)
+        serverUrl = prefs.getString("backend_url", serverUrl) ?: serverUrl
         val installationId = prefs.getString("installation_id", null)
             ?: UUID.randomUUID().toString().also {
                 prefs.edit().putString("installation_id", it).apply()
@@ -77,7 +86,8 @@ class MainActivity : ComponentActivity() {
 
         val apiClient = EyeGuideApiClient(
             baseUrlProvider = { serverUrl },
-            tokenProvider = { accessToken },
+            tokenProvider = { if (::authentication.isInitialized) authentication.accessToken() ?:
+                accessToken.takeIf { BuildConfig.DEBUG && it.isNotBlank() } else null },
         )
         speech = SpeechArbiter(AndroidTtsSpeaker(this)) { SystemClock.elapsedRealtime() }
         navigation = NavigationController(apiClient, AndroidLocationReader(this), speech,
@@ -88,15 +98,29 @@ class MainActivity : ComponentActivity() {
             speaker = speech,
             installationIdProvider = { installationId },
         )
+        loginProvider = AppAuthLoginProvider(this) { loginLauncher.launch(it) }
+        authentication = OidcSession(loginProvider, IdentityProbe { config, candidate ->
+            apiClient.verifyLoginToken(config.apiBase, candidate)
+        }, onCredentialsLost = {
+            stopAll(); showNavigation = false; controller.markSignedOut()
+            accessToken = ""; tokenInput = ""; developerReady = false
+        }, onAuthenticated = { refreshed ->
+            if (refreshed) controller.accessTokenRenewed(this)
+            else {
+                controller.markSignedIn()
+                navigation.configure(prefs.getString("navigation_city", "北京市") ?: "北京市")
+            }
+        }, nowMs = { SystemClock.elapsedRealtime() })
 
         setContent {
             MaterialTheme {
                 val uiState by controller.state.collectAsStateWithLifecycle()
                 val navState by navigation.state.collectAsStateWithLifecycle()
+                val loginState by authentication.state.collectAsStateWithLifecycle()
                 val muted by speech.mutedState.collectAsStateWithLifecycle()
                 var urlInput by remember { mutableStateOf(serverUrl) }
-                var tokenInput by remember { mutableStateOf(accessToken) }
-                var configApplied by remember { mutableStateOf(false) }
+                val configApplied = loginState.signedIn || BuildConfig.DEBUG && developerReady
+                var issuerInput by remember { mutableStateOf(prefs.getString("oidc_issuer", "") ?: "") }
                 var configError by remember { mutableStateOf<String?>(null) }
 
                 // 前台感知/导航/定位操作保持唤醒；后台与停止立即释放。
@@ -134,20 +158,23 @@ class MainActivity : ComponentActivity() {
                     accessToken = tokenInput,
                     configApplied = configApplied,
                     configError = configError,
-                    onServerUrlChange = { urlInput = it; configApplied = false; configError = null },
-                    onAccessTokenChange = { tokenInput = it; configApplied = false; configError = null },
+                    onServerUrlChange = { urlInput = it; developerReady = false; configError = null },
+                    onAccessTokenChange = { tokenInput = it; developerReady = false; configError = null },
                     onSaveConfig = {
                         val url = urlInput.trim().toHttpUrlOrNull()
                         if (url == null || url.scheme != "https" || url.username.isNotEmpty() ||
                             url.password.isNotEmpty() || url.query != null || url.fragment != null ||
                             tokenInput.isBlank()) {
-                            configApplied = false
+                            developerReady = false
                             configError = "请填写 HTTPS 服务地址和有效访问令牌；地址不能包含凭据、查询参数或片段"
                         } else {
+                            val supplied = tokenInput.trim()
+                            authentication.signOut(false)
                             navigation.leave() // 先用旧配置尽力结束旧路线，再替换凭据。
                             serverUrl = url.toString().trimEnd('/')
-                            accessToken = tokenInput.trim()
-                            configApplied = true
+                            accessToken = supplied; tokenInput = supplied
+                            developerReady = true
+                            prefs.edit().putString("backend_url", serverUrl).apply()
                             configError = null
                             controller.markSignedIn()
                             navigation.configure(prefs.getString("navigation_city", "北京市") ?: "北京市")
@@ -161,6 +188,22 @@ class MainActivity : ComponentActivity() {
                     onOpenNavigation = { showNavigation = true; navigation.enter() },
                     navigationMessage = navState.error?.takeIf { it.contains("服务端结束未确认") },
                     isMuted = muted,
+                    showDevelopmentCredentials = BuildConfig.DEBUG && !loginState.signedIn && loginState.status != "signing_in",
+                    authenticationContent = {
+                        LoginPanel(if (BuildConfig.DEBUG && developerReady) loginState.copy(message = "开发联调凭据已应用；正式登录请使用浏览器") else loginState,
+                            urlInput, issuerInput, configError,
+                            onBackend = { urlInput = it; developerReady = false; configError = null },
+                            onIssuer = { issuerInput = it; developerReady = false; configError = null },
+                            onLogin = {
+                                try {
+                                    val config = OidcLoginConfig(issuerInput.trim().trimEnd('/'), urlInput.trim().trimEnd('/'))
+                                    authentication.signIn(config)
+                                    serverUrl = config.apiBase
+                                    prefs.edit().putString("oidc_issuer", config.issuer).putString("backend_url", config.apiBase).apply()
+                                    configError = null
+                                } catch (_: Exception) { configError = "请填写维护者提供的HTTPS辅助服务与身份服务地址" }
+                            }, onLogout = { authentication.signOut() }, onCancel = { authentication.signOut(false) })
+                    },
                 )
                 }
             }
@@ -198,6 +241,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        if (::authentication.isInitialized) authentication.foreground(false)
         startAfterPermission = false
         locationAfterPermission = false
         navigation.leave()
@@ -214,7 +258,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (::authentication.isInitialized) authentication.release()
         navigation.release()
         controller.release()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (::authentication.isInitialized) authentication.foreground(true)
     }
 }

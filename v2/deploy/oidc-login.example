@@ -1,0 +1,49 @@
+# P4标准OIDC登录：Keycloak26.8.4 + 项目内Temurin25.0.5.1+2，均为官方公开发行物。
+# Keycloak Apache-2.0；OpenJDK GPL-2.0+Classpath Exception；保留包内许可，不上传二进制。
+# 源与SHA256固定在prepare_oidc.py。已准备的runtime直接复用，不重复下载：
+# .\v2\.venv\Scripts\python.exe -B v2/scripts/prepare_oidc.py
+#
+# 真实IdP隔离验证（新目录、回环HTTPS、独立dev-file H2、合成用户；无管理员/外部账户）：
+# .\v2\.venv\Scripts\python.exe -B v2/scripts/verify_oidc.py --keycloak v2/.local/oidc-tools/keycloak-26.8.4/runtime/keycloak-26.8.4 --java v2/.local/oidc-tools/java-25.0.5.1_2/runtime/jdk-25.0.5.1+2/bin/java.exe --output-dir v2/.local/oidc-verification/NEW
+# 验证器模拟浏览器HTTP表单（只对自己创建的合成用户），执行code+S256 PKCE，不开password grant。
+# 只有验证脚本读取合成口令；Android从未收集口令。测试CA逐进程显式信任，不加系统信任库。
+# 校验真实issuer/JWKS/at+jwt/audience/client_id→正式后端HTTPS/WSS会话开始/停止→
+# 错audience/ID token拒绝→refresh轮换/撤销→真实SSO退出→自然过期401。
+# Access token在本机测试仅20秒；生产realm.example为120秒。
+# 最后passed、shutdown.idp_exited=true才代表整轮通过；所有私钥/realm数据/口令/日志留忽略私有目录。
+# 持续联调入口（同样是真实IdP+Fake感知，Ctrl+C清理；不打印合成口令）：
+# .\v2\.venv\Scripts\python.exe -B v2/scripts/run_oidc_demo.py --keycloak v2/.local/oidc-tools/keycloak-26.8.4/runtime/keycloak-26.8.4 --java v2/.local/oidc-tools/java-25.0.5.1_2/runtime/jdk-25.0.5.1+2/bin/java.exe
+# 它输出issuer/api_base、两份公开测试CA和私有synthetic-user.json路径，口令只在IdP浏览器页面输入。
+# 退出会删除合成口令文件；不要把该文件发聊天/issue，或把测试用户/CA当成生产配置。
+# APK具备后adb reverse两个输出端口，保持issuer原样https://localhost；不要单改成10.0.2.2混用issuer。
+# debug设备/浏览器需用户显式信任两份测试CA；不忽略证书错误，不修改release信任策略。
+#
+# 生产Keycloak：由维护者核对同名realm不存在，再导入oidc-realm.example（无用户/口令），不自动覆盖已有realm。
+# 配置keycloak.conf.example，
+# 用独立生产PostgreSQL/服务账号、真实公开HTTPS域名/证书和受控管理员，按官方方式配置并启动。
+# 不用本机H2/start-dev或合成用户代替生产；生产配置/公网/TLS/真实IdP运维仍未验收。
+# Realm eyeguide，公开客户端eyeguide-android：
+# - Authorization Code+PKCE S256强制，publicClient=true，禁implicit/password/service account grant。
+# - access.token.header.type.rfc9068=true、RS256、audience=eyeguide-api。
+# - client_id mapper仅access token；ID token不是API凭据，后端仍严格拒绝。
+# - redirectUris只注册com.eyeguide.android:/oauth2redirect；
+#   post-logout只注册com.eyeguide.android:/logout，不用通配符或内置client_secret。
+#
+# 后端私有配置示例（真实值由维护者注入）：
+# EYEGUIDE_OIDC_ISSUER=https://identity.example.invalid/realms/eyeguide
+# EYEGUIDE_OIDC_AUDIENCE=eyeguide-api
+# EYEGUIDE_OIDC_JWKS_URL=https://identity.example.invalid/realms/eyeguide/protocol/openid-connect/certs
+# 可选私有CA：EYEGUIDE_OIDC_CA_FILE=/absolute/private/idp-ca.crt；默认系统信任，绝不跳过验证。
+# 继续沿用现有production数据库/TLS/模型配置与run_service.py预检，不修改来源/归属/设备撤销规则。
+#
+# Android接入（代码已给，APK/真机仍待SDK许可；当前不安装SDK）：
+# AppAuth0.11.1固定依赖，库合并RedirectUriReceiverActivity，scheme占位符com.eyeguide.android。
+# 系统浏览器→授权回调→AppAuth校验state/nonce+PKCE→/me正式验证→才允许开始辅助。
+# 无账号密码字段、无client secret；release隐藏开发令牌输入；仅服务地址可持久化。
+# 令牌只在内存，单次续期互斥；成功后重建绑定旧token的WSS，先停旧采集再建新会话。
+# 后台停止采集/语音；不调度新续期，已经发出的有限请求可完成，回来仍须主动开始辅助。
+# 退出立即停止旧任务/清令牌，尽力POST撤销refresh，再开IdP浏览器退出确认；
+# 取消/退出后的迟到轮换结果只尝试撤销、不恢复登录。进程重建需要重新登录。
+# 本机退出不等于所有已签发access JWT即时失效；它们仍可能有效至exp。
+# 设备撤销/应用用户封禁按现有后端规则独立生效；未实现生产back-channel logout/introspection。
+# IdP数据库备份/密钥轮换、会话保留及生产审计须独立配置，realm导出不替代IdP数据库备份。

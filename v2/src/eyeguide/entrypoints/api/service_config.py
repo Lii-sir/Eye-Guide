@@ -3,6 +3,7 @@
 import os
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
+from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -11,6 +12,7 @@ class ServiceConfig:
     issuer: str
     audience: str
     jwks_url: str
+    oidc_ca_file: str | None = None
 
     @classmethod
     def from_environment(cls) -> "ServiceConfig":
@@ -27,4 +29,7 @@ class ServiceConfig:
             if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
                     or parsed.query or parsed.fragment or len(value) > 512):
                 raise ValueError(name + " 必须是无凭据、查询参数或片段的 HTTPS 地址")
-        return cls(database_url, issuer, audience, jwks_url)
+        ca = os.environ.get("EYEGUIDE_OIDC_CA_FILE", "").strip() or None
+        if ca and (not Path(ca).is_absolute() or not Path(ca).is_file()):
+            raise ValueError("OIDC私有CA需为存在的绝对路径；不改变系统信任库")
+        return cls(database_url, issuer, audience, jwks_url, ca)
