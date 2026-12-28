@@ -8,6 +8,7 @@ from eyeguide.adapters.fake import FakeVisionPipeline
 from eyeguide.adapters.vision_pipeline import CompositeVisionPipeline, YoloObstacleDetector
 from eyeguide.adapters.paddle_blind_road import BlindRoadConfig, PaddleBlindRoadSegmenter
 from eyeguide.adapters.depth_anything import DepthConfig, LocalDepthAnythingEstimator
+from eyeguide.domain.risk_fusion import FusionConfig
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,7 @@ class VisionConfig:
     image_size: int = 320
     blind_road: BlindRoadConfig | None = None
     depth: DepthConfig | None = None
+    fusion: FusionConfig | None = None
 
     def __post_init__(self):
         if self.backend not in ("fake", "process-fake", "yolo", "blind-road", "depth"):
@@ -32,6 +34,8 @@ class VisionConfig:
             raise ValueError("depth 模式必须显式配置本地深度模型")
         if (self.blind_road is not None or self.depth is not None) and self.backend in ("fake", "process-fake"):
             raise ValueError("Fake 模式不能混入真实模型，请明确选择真实后端")
+        if self.fusion is not None and self.fusion.enabled and self.backend in ("fake", "process-fake"):
+            raise ValueError("真实融合不能混入 Fake 后端")
         valid_device = self.device in ("cpu", "mps") or (
             self.device.startswith("cuda:") and self.device[5:].isdigit())
         if (not valid_device or not math.isfinite(self.confidence) or not 0 < self.confidence <= 1
@@ -40,6 +44,7 @@ class VisionConfig:
 
     @classmethod
     def from_environment(cls):
+        fusion = FusionConfig.from_environment()
         depth_enabled = os.environ.get("EYEGUIDE_DEPTH_ENABLED", "false").lower()
         if depth_enabled not in ("true", "false"):
             raise ValueError("EYEGUIDE_DEPTH_ENABLED 必须为 true 或 false")
@@ -66,7 +71,8 @@ class VisionConfig:
                    os.environ.get("EYEGUIDE_MODEL_DEVICE", "cpu"),
                    os.environ.get("EYEGUIDE_MODEL_VERSION", "unversioned"),
                    float(os.environ.get("EYEGUIDE_MODEL_CONFIDENCE", "0.45")),
-                   int(os.environ.get("EYEGUIDE_MODEL_IMAGE_SIZE", "320")), blind_road, depth)
+                   int(os.environ.get("EYEGUIDE_MODEL_IMAGE_SIZE", "320")), blind_road, depth,
+                   fusion if fusion.enabled else None)
 
 
 def build_worker_pipeline(config: VisionConfig):
@@ -78,4 +84,5 @@ def build_worker_pipeline(config: VisionConfig):
     blind_road = PaddleBlindRoadSegmenter(config.blind_road) if config.blind_road is not None else None
     depth = LocalDepthAnythingEstimator(config.depth) if config.depth is not None else None
     return CompositeVisionPipeline(obstacle_detector=obstacle, depth_estimator=depth,
-                                   blind_road_segmenter=blind_road, max_concurrency=1)
+                                   blind_road_segmenter=blind_road, max_concurrency=1,
+                                   collect_evidence=bool(config.fusion and config.fusion.enabled))

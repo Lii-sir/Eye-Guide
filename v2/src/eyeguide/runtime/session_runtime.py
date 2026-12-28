@@ -178,7 +178,7 @@ class SessionRuntime:
                                          blind_road=BlindRoadAssessment(), speech=None,
                                          depth=replace(result.depth, status="unknown", regions=(), map=None)
                                          if result.depth is not None else None)
-                    elif self._post_processor is not None and self.state is SessionState.ACTIVE:
+                    if self._post_processor is not None and self.state is SessionState.ACTIVE:
                         result = self._post_processor.process(job, result)
                 except InferenceStopped:
                     break

@@ -192,6 +192,26 @@ data class FrameResultMessage(
     @SerialName("blind_road") val blindRoad: BlindRoad,
     val speech: SpeechDirective? = null,
     val depth: DepthObservation? = null,
+    val risk: RiskAssessment? = null,
+)
+
+@Serializable
+data class RiskEvidence(
+    @SerialName("detection_index") val detectionIndex: Int,
+    val confidence: Double,
+    @SerialName("visual_level") val visualLevel: String,
+    @SerialName("box_overlap") val boxOverlap: Double? = null,
+    @SerialName("road_overlap") val roadOverlap: Double? = null,
+    @SerialName("relative_depth") val relativeDepth: Double? = null,
+)
+
+@Serializable
+data class RiskAssessment(
+    val status: String,
+    val summary: String,
+    val reasons: List<String>,
+    val evidence: List<RiskEvidence> = emptyList(),
+    @SerialName("primary_detection_index") val primaryDetectionIndex: Int? = null,
 )
 
 // 相对值仅供同帧比较，不替代 distance_meters，不参与现有语音/风险阈值。

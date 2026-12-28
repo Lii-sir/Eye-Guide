@@ -33,6 +33,7 @@ data class AssistUiState(
     val activeSessionId: String? = null,
     val activeConnectionId: String? = null,
     val lastHazardLevel: String = "unknown",
+    val riskSummary: String? = null,
     val lastStatusText: String = "未登录",
     val lastErrorMessage: String? = null,
     val framesSent: Long = 0L,

@@ -45,6 +45,9 @@ class AlertDecider(
         if (result.status != "ok") {
             return AlertDecision(shouldSpeak = false, dropReason = "status_${result.status}")
         }
+        if (result.risk != null && result.risk.status != "observed") {
+            return AlertDecision(shouldSpeak = false, dropReason = "risk_${result.risk.status}")
+        }
 
         val ageMs = (nowElapsedMs.toDouble() - result.capturedElapsedMs).coerceAtLeast(0.0)
         if (ageMs > resultTtlMs) {

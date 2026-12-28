@@ -287,6 +287,41 @@ class DepthObservation(ContractModel):
         return self
 
 
+class RiskEvidence(ContractModel):
+    detection_index: int = Field(ge=0, le=99)
+    confidence: float = Field(ge=0, le=1)
+    visual_level: Literal["low", "medium", "high", "unknown"]
+    box_overlap: float | None = Field(default=None, ge=0, le=1)
+    road_overlap: float | None = Field(default=None, ge=0, le=1)
+    relative_depth: float | None = Field(default=None, ge=0, le=1)
+
+
+class RiskAssessment(ContractModel):
+    """观测风险而非通行许可；未知、冲突和过期不能携带场景提示。"""
+
+    model_config = ConfigDict(json_schema_extra={
+        "if": {"properties": {"status": {"const": "observed"}}},
+        "then": {"properties": {"primary_detection_index": {"type": "integer"}, "evidence": {"minItems": 1}}},
+        "else": {"properties": {"primary_detection_index": {"type": "null"}, "evidence": {"maxItems": 0}}},
+    })
+    status: Literal["observed", "unknown", "unavailable", "conflict", "expired"]
+    summary: str = Field(min_length=1, max_length=256)
+    reasons: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(min_length=1, max_length=16)
+    evidence: list[RiskEvidence] = Field(default_factory=list, max_length=100)
+    primary_detection_index: int | None = Field(default=None, ge=0, le=99)
+
+    @model_validator(mode="after")
+    def validate_evidence(self):
+        indices = {item.detection_index for item in self.evidence}
+        if len(indices) != len(self.evidence):
+            raise ValueError("risk evidence indices must be unique")
+        if self.status == "observed" and self.primary_detection_index not in indices:
+            raise ValueError("observed risk needs a primary evidence item")
+        if self.status != "observed" and (self.evidence or self.primary_detection_index is not None):
+            raise ValueError("unknown risk cannot select a target")
+        return self
+
+
 class FrameResult(MessageEnvelope):
     # 关键规则既写入 JSON Schema，也由下面的 Python 校验器保证，便于两端一致验证。
     model_config = ConfigDict(json_schema_extra={
@@ -304,7 +339,24 @@ class FrameResult(MessageEnvelope):
                 "then": {"properties": {"depth": {"anyOf": [
                     {"type": "null"},
                     {"type": "object", "properties": {"status": {"enum": ["unknown", "unavailable"]}}},
+                ]}, "risk": {"anyOf": [
+                    {"type": "null"},
+                    {"type": "object", "properties": {"status": {"enum": ["unknown", "unavailable", "conflict", "expired"]}}},
                 ]}}},
+            },
+            {
+                "if": {"required": ["risk"], "properties": {"risk": {"type": "object", "required": ["status"],
+                       "properties": {"status": {"enum": ["unknown", "unavailable", "conflict", "expired"]}}}}},
+                "then": {"properties": {"hazard_level": {"const": "unknown"}, "speech": {"type": "null"}}},
+            },
+            {
+                "if": {"required": ["risk"], "properties": {"risk": {"type": "object", "required": ["status"],
+                       "properties": {"status": {"const": "observed"}}}}},
+                "then": {"required": ["depth"], "properties": {
+                    "depth": {"type": "object", "properties": {"status": {"const": "ok"}}},
+                    "blind_road": {"properties": {"status": {"enum": ["detected", "not_detected"]}, "blocked": {"type": "null"}}},
+                    "hazard_level": {"enum": ["low", "medium", "high"]},
+                }},
             },
         ],
     })
@@ -319,6 +371,7 @@ class FrameResult(MessageEnvelope):
     blind_road: BlindRoad
     speech: SpeechDirective | None = None
     depth: DepthObservation | None = None
+    risk: RiskAssessment | None = None
 
     @model_serializer(mode="wrap")
     def serialize_optional_depth(self, handler):
@@ -326,6 +379,8 @@ class FrameResult(MessageEnvelope):
         # 未启用深度时保持既有 YOLO/盲道 JSON，不添加新的空字段。
         if self.depth is None:
             data.pop("depth", None)
+        if self.risk is None:
+            data.pop("risk", None)
         return data
 
     @model_validator(mode="after")
@@ -340,6 +395,17 @@ class FrameResult(MessageEnvelope):
                 raise ValueError("expired or unavailable frame cannot report valid depth")
             if any(region.detection_index >= len(self.detections) for region in self.depth.regions):
                 raise ValueError("relative depth must refer to a detection in this frame")
+        if self.risk is not None:
+            if self.risk.status != "observed" and (self.hazard_level != "unknown" or self.speech is not None):
+                raise ValueError("unknown risk cannot claim a scene assessment or speech")
+            if self.status != "ok" and self.risk.status == "observed":
+                raise ValueError("invalid frame cannot carry observed risk")
+            if self.risk.status == "observed" and (self.depth is None or self.depth.status != "ok"
+                    or self.blind_road.status == "unavailable" or self.blind_road.blocked is not None
+                    or self.hazard_level not in ("low", "medium", "high")):
+                raise ValueError("observed fusion needs consistent observations without occupancy claims")
+            if any(item.detection_index >= len(self.detections) for item in self.risk.evidence):
+                raise ValueError("risk evidence must refer to this frame")
         return self
 
 

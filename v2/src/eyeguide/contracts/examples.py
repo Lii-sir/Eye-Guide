@@ -55,6 +55,12 @@ def build_examples() -> dict:
         "nearer_is_lower": True, "metric_validated": False, "width": 2, "height": 2,
         "regions": [{"detection_index": 0, "relative_depth": .25}],
     })
+    fusion = deepcopy(relative_depth)
+    fusion["blind_road"] = {"status": "not_detected", "direction": "unknown", "blocked": None}
+    fusion["risk"] = {"status": "observed", "summary": "画面正前方有行人目标",
+        "reasons": ["obstacle_detected", "bbox_priority", "relative_order_only", "blind_not_detected"],
+        "primary_detection_index": 0, "evidence": [{"detection_index": 0, "confidence": .9,
+        "visual_level": "high", "box_overlap": 0.0, "road_overlap": 0.0, "relative_depth": .25}]}
     return {
         "http_models": [
             {"model": "UserView", "value": {"user_id": user_id, "state": "active"}},
@@ -91,5 +97,6 @@ def build_examples() -> dict:
             {**envelope, "type": "session.stopped", "state": "ended", "seq": 3},
             {**envelope, "type": "error", "error": error},
             relative_depth,
+            fusion,
         ],
     }

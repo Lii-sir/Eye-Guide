@@ -77,7 +77,7 @@ def create_app(
                 max_frame_bytes=effective_limits.max_frame_bytes),
                 backend="real" if vision.backend in ("yolo", "blind-road", "depth") else "fake")
             session_manager = SessionManager(None, clock, inference_worker=worker,
-                post_processor_factory=(lambda: HazardPostProcessor(clock))
+                post_processor_factory=(lambda: HazardPostProcessor(clock, fusion=vision.fusion))
                 if vision.backend in ("yolo", "blind-road", "depth") else None)
     manager = session_manager
     inference_worker = manager.inference_worker

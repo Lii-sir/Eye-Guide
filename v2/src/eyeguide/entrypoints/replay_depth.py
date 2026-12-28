@@ -19,6 +19,7 @@ from eyeguide.adapters.depth_anything import DepthConfig
 from eyeguide.adapters.fake import SystemClock
 from eyeguide.adapters.paddle_blind_road import BlindRoadConfig
 from eyeguide.domain.risk_policy import HazardPostProcessor
+from eyeguide.domain.risk_fusion import FusionConfig
 from eyeguide.domain.session import FrameJob, FrameOutput
 from eyeguide.entrypoints.api.vision_config import VisionConfig
 from eyeguide.entrypoints.frame_presenter import frame_result_message
@@ -83,7 +84,8 @@ async def replay(args, directory, emit):
     config = VisionConfig(backend="yolo" if args.yolo_weights else "depth",
         weights=str(args.yolo_weights.resolve()) if args.yolo_weights else "", device=args.yolo_device,
         version=f"sha256:{file_sha256(args.yolo_weights)[:16]}" if args.yolo_weights else "unversioned",
-        blind_road=blind, depth=depth)
+        blind_road=blind, depth=depth,
+        fusion=replace(FusionConfig.from_environment(), enabled=True) if args.fusion else None)
     try:
         transformers_version = version("transformers")
     except PackageNotFoundError:
@@ -97,7 +99,7 @@ async def replay(args, directory, emit):
     worker = ProcessVisionWorker(partial(build_replay_pipeline, config), WorkerPolicy(
         start_timeout=args.load_timeout, inference_timeout=args.timeout, max_restarts=0))
     clock = SystemClock()
-    post = HazardPostProcessor(clock)
+    post = HazardPostProcessor(clock, fusion=config.fusion)
     session, connection = uuid4(), uuid4()
     count = 0
     try:
@@ -145,6 +147,7 @@ def main(argv=None):
     parser.add_argument("--model-dir", type=Path, required=True)
     parser.add_argument("--source", type=Path, nargs="+", required=True)
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--fusion", action="store_true", help="启用三模型证据融合；缺失源保持未知，不生成通行结论")
     parser.add_argument("--model-version", default="")
     parser.add_argument("--expected-sha256", default="")
     parser.add_argument("--frames", type=int, default=1)

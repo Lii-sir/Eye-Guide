@@ -11,6 +11,8 @@ from eyeguide.domain.session import (
     VisionResult,
 )
 from eyeguide.ports.clock import Clock
+from dataclasses import replace
+from eyeguide.domain.risk_fusion import FusionConfig, fuse_evidence
 
 
 _HAZARD_RANK = {
@@ -64,12 +66,18 @@ def assess_object_hazard(obj: DetectedObject) -> str:
 class HazardPostProcessor:
     """每会话独占的有状态后处理器：计算风险等级、生成候选语音并执行冷却去重。"""
 
-    def __init__(self, clock: Clock, cooldown_seconds: float = 3.0) -> None:
+    def __init__(self, clock: Clock, cooldown_seconds: float = 3.0, *, fusion: FusionConfig | None = None) -> None:
         self._clock = clock
         self._cooldown_seconds = cooldown_seconds
         self._last_emitted: dict[str, tuple[float, str]] = {}
+        self._fusion = fusion
 
     def process(self, job: FrameJob, raw_result: VisionResult) -> VisionResult:
+        if self._fusion is not None and self._fusion.enabled:
+            result = fuse_evidence(raw_result, self._fusion, assess_object_hazard)
+            if result.speech is not None:
+                result = replace(result, speech=self._apply_cooldown(result.speech, result.hazard_level))
+            return result
         # 识别不可用或已过期时，不得伪装成安全，也不得生成语音提醒。
         if raw_result.status != "ok":
             return VisionResult(
@@ -84,6 +92,7 @@ class HazardPostProcessor:
                 speech=None,
                 depth=(DepthAssessment("unavailable" if raw_result.status == "unavailable" else "unknown",
                         raw_result.depth.width, raw_result.depth.height) if raw_result.depth is not None else None),
+                frame_size=raw_result.frame_size,
             )
 
         # 未检出已知目标不能证明道路可通行，缺失或未知区域保持 unknown。
@@ -115,6 +124,7 @@ class HazardPostProcessor:
             blind_road=blind_road,
             speech=speech,
             depth=raw_result.depth,
+            frame_size=raw_result.frame_size,
         )
 
     @staticmethod

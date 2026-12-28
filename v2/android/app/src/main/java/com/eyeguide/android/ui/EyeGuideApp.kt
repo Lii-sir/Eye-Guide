@@ -75,6 +75,7 @@ fun EyeGuideScreen(
                         Text("Fake 联调：画面处理和语音为模拟结果", style = MaterialTheme.typography.bodyMedium)
                     }
                     Text("最近提醒：${hazardLabel(state.lastHazardLevel)}")
+                    state.riskSummary?.let { Text("融合提示：$it", style = MaterialTheme.typography.bodyMedium) }
                     Text("已上传：${state.framesSent} 帧 | 已收结果：${state.framesReceivedResults} | 过期丢弃：${state.framesExpiredDropped}",
                         style = MaterialTheme.typography.bodySmall)
                     state.lastErrorMessage?.let { error ->

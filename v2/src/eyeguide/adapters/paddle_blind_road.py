@@ -117,6 +117,12 @@ class PaddleBlindRoadSegmenter:
             self._info = ModelInfo(self._info.name, cfg.version, False, "load_failed:" + type(error).__name__)
 
     def segment(self, image_bytes):
+        return self._segment(image_bytes, ())
+
+    def segment_with_detections(self, image_bytes, detections):
+        return self._segment(image_bytes, detections)
+
+    def _segment(self, image_bytes, detections):
         if self._model is None:
             raise RuntimeError("盲道模型不可用")
         with Image.open(BytesIO(image_bytes)) as source:
@@ -143,6 +149,6 @@ class PaddleBlindRoadSegmenter:
             return observe_mask(mask, roi_top=top, foreground_confidence=confidence,
                 background_confidence=background, raw_foreground=bool((probability >= .5).any()),
                 min_confidence=self.config.min_confidence, min_area_ratio=self.config.min_area_ratio,
-                include_mask=self.config.include_mask)
+                include_mask=self.config.include_mask, detections=detections)
         finally:
             mask.close()

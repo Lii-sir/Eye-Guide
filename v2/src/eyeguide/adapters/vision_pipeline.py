@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import threading
+from io import BytesIO
 from typing import Protocol
 
 from eyeguide.domain.risk_policy import direction_from_bbox
@@ -55,12 +56,14 @@ class CompositeVisionPipeline:
         blind_road_segmenter: BlindRoadSegmenter | None = None,
         max_concurrency: int = 2,
         acquire_timeout_s: float = 0.25,
+        collect_evidence: bool = False,
     ) -> None:
         self._obstacle = obstacle_detector
         self._depth = depth_estimator
         self._blind_road = blind_road_segmenter
         self._semaphore = threading.BoundedSemaphore(max(1, max_concurrency))
         self._acquire_timeout_s = acquire_timeout_s
+        self._collect_evidence = collect_evidence
 
     def capabilities_snapshot(self) -> dict[str, bool]:
         return {
@@ -87,6 +90,11 @@ class CompositeVisionPipeline:
     def analyze(self, image_bytes: bytes) -> VisionResult:
         caps = self.capabilities_snapshot()
         versions = self.model_versions_snapshot()
+        frame_size = None
+        if self._collect_evidence:
+            from PIL import Image
+            with Image.open(BytesIO(image_bytes)) as image:
+                frame_size = image.size
 
         if not any(caps.values()):
             return VisionResult(
@@ -97,6 +105,7 @@ class CompositeVisionPipeline:
                 model_versions=versions,
                 source="cloud",
                 depth=DepthAssessment() if self._depth is not None else None,
+                frame_size=frame_size,
             )
 
         acquired = self._semaphore.acquire(timeout=self._acquire_timeout_s)
@@ -109,6 +118,7 @@ class CompositeVisionPipeline:
                 model_versions=versions,
                 source="cloud",
                 depth=DepthAssessment() if self._depth is not None else None,
+                frame_size=frame_size,
             )
 
         try:
@@ -135,7 +145,10 @@ class CompositeVisionPipeline:
             blind_road = BlindRoadAssessment(status="unavailable", direction="unknown", blocked=None)
             if self._blind_road is not None and runtime_caps["blind_road"]:
                 try:
-                    blind_road = self._blind_road.segment(image_bytes)
+                    if self._collect_evidence and hasattr(self._blind_road, "segment_with_detections"):
+                        blind_road = self._blind_road.segment_with_detections(image_bytes, detections)
+                    else:
+                        blind_road = self._blind_road.segment(image_bytes)
                 except Exception:
                     runtime_caps["blind_road"] = False
                     blind_road = BlindRoadAssessment(status="unavailable", direction="unknown", blocked=None)
@@ -149,6 +162,7 @@ class CompositeVisionPipeline:
                     model_versions=versions,
                     source="cloud",
                     depth=depth,
+                    frame_size=frame_size,
                 )
 
             return VisionResult(
@@ -161,6 +175,7 @@ class CompositeVisionPipeline:
                 detections=tuple(detections),
                 blind_road=blind_road,
                 depth=depth,
+                frame_size=frame_size,
             )
         finally:
             self._semaphore.release()

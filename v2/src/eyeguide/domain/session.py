@@ -50,6 +50,13 @@ class SegmentationMask:
 
 
 @dataclass(frozen=True, slots=True)
+class BlindRoadRegion:
+    detection_index: int
+    box_overlap: float
+    road_overlap: float
+
+
+@dataclass(frozen=True, slots=True)
 class BlindRoadAssessment:
     """盲道分割状态：未检测到或不可用时方向必须为 unknown、占用为 None。"""
 
@@ -57,6 +64,9 @@ class BlindRoadAssessment:
     direction: str = "unknown"
     blocked: bool | None = None
     mask: SegmentationMask | None = None
+    width: int | None = None
+    height: int | None = None
+    regions: tuple[BlindRoadRegion, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +106,25 @@ class SpeechCandidate:
 
 
 @dataclass(frozen=True, slots=True)
+class RiskEvidence:
+    detection_index: int
+    confidence: float
+    visual_level: str
+    box_overlap: float | None = None
+    road_overlap: float | None = None
+    relative_depth: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RiskAssessment:
+    status: str
+    reasons: tuple[str, ...]
+    evidence: tuple[RiskEvidence, ...] = ()
+    primary_detection_index: int | None = None
+    summary: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class VisionResult:
     """单帧推理与后处理的领域输出；预留能力状态、模型版本与来源字段以便端云演进。"""
 
@@ -109,6 +138,8 @@ class VisionResult:
     blind_road: BlindRoadAssessment = field(default_factory=BlindRoadAssessment)
     speech: SpeechCandidate | None = None
     depth: DepthAssessment | None = None
+    frame_size: tuple[int, int] | None = None
+    risk: RiskAssessment | None = None
 
 
 @dataclass(frozen=True, slots=True)

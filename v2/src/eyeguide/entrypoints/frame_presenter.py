@@ -3,7 +3,7 @@
 from dataclasses import asdict
 from uuid import UUID
 
-from eyeguide.contracts.models import BlindRoad, DepthObservation, Detection, FrameResult, RelativeDepthRegion, SpeechDirective
+from eyeguide.contracts.models import BlindRoad, DepthObservation, Detection, FrameResult, RelativeDepthRegion, RiskAssessment, SpeechDirective
 from eyeguide.domain.session import FrameOutput
 
 
@@ -30,4 +30,5 @@ def frame_result_message(output: FrameOutput, session_id: UUID, connection_id: U
                     BlindRoad(status="unavailable", direction="unknown", blocked=None)),
         speech=SpeechDirective.model_validate(asdict(result.speech)) if valid and result.speech is not None else None,
         depth=depth,
+        risk=RiskAssessment.model_validate(asdict(result.risk)) if result.risk is not None else None,
     )

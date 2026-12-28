@@ -84,7 +84,7 @@ def prepare_tls(directory: Path) -> tuple[Path, Path, Path]:
 
 
 @contextmanager
-def demo_environment(directory: Path, *, process_worker: bool = False):
+def demo_environment(directory: Path, *, process_worker: bool = False, vision_config=None, session_limits=None):
     directory.mkdir(parents=True, exist_ok=True)
     ca_path, cert_path, key_path = prepare_tls(directory)
     signing_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -125,13 +125,16 @@ def demo_environment(directory: Path, *, process_worker: bool = False):
                                headers={"typ": "at+jwt", "kid": kid})
             (directory / (subject + ".token")).write_text(token, encoding="utf-8")
         verifier = JwtAccessTokenVerifier(ISSUER, AUDIENCE, f"http://127.0.0.1:{jwks.server_port}/jwks")
-        if process_worker:
+        if vision_config is not None:
+            app = create_app(database, verifier, vision_config=vision_config, session_limits=session_limits)
+        elif process_worker:
             worker = ProcessVisionWorker(DemoVision, WorkerPolicy.from_environment(
                 max_sessions=2, max_frame_bytes=1_500_000), backend="fake")
             manager = SessionManager(None, SystemClock(), inference_worker=worker)
         else:
             manager = SessionManager(DemoVision, SystemClock())
-        app = create_app(database, verifier, manager)
+        if vision_config is None:
+            app = create_app(database, verifier, manager)
         yield app, ca_path, cert_path, key_path
     finally:
         database.close()

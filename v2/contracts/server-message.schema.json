@@ -569,8 +569,118 @@
                     "type": "object"
                   }
                 ]
+              },
+              "risk": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "properties": {
+                      "status": {
+                        "enum": [
+                          "unknown",
+                          "unavailable",
+                          "conflict",
+                          "expired"
+                        ]
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
               }
             }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "risk": {
+                "properties": {
+                  "status": {
+                    "enum": [
+                      "unknown",
+                      "unavailable",
+                      "conflict",
+                      "expired"
+                    ]
+                  }
+                },
+                "required": [
+                  "status"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "risk"
+            ]
+          },
+          "then": {
+            "properties": {
+              "hazard_level": {
+                "const": "unknown"
+              },
+              "speech": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "risk": {
+                "properties": {
+                  "status": {
+                    "const": "observed"
+                  }
+                },
+                "required": [
+                  "status"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "risk"
+            ]
+          },
+          "then": {
+            "properties": {
+              "blind_road": {
+                "properties": {
+                  "blocked": {
+                    "type": "null"
+                  },
+                  "status": {
+                    "enum": [
+                      "detected",
+                      "not_detected"
+                    ]
+                  }
+                }
+              },
+              "depth": {
+                "properties": {
+                  "status": {
+                    "const": "ok"
+                  }
+                },
+                "type": "object"
+              },
+              "hazard_level": {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            },
+            "required": [
+              "depth"
+            ]
           }
         }
       ],
@@ -627,6 +737,17 @@
           "const": "2.0",
           "title": "Protocol Version",
           "type": "string"
+        },
+        "risk": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RiskAssessment"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "seq": {
           "maximum": 9007199254740991,
@@ -814,6 +935,172 @@
         "detection_index"
       ],
       "title": "RelativeDepthRegion",
+      "type": "object"
+    },
+    "RiskAssessment": {
+      "additionalProperties": false,
+      "description": "观测风险而非通行许可；未知、冲突和过期不能携带场景提示。",
+      "else": {
+        "properties": {
+          "evidence": {
+            "maxItems": 0
+          },
+          "primary_detection_index": {
+            "type": "null"
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "status": {
+            "const": "observed"
+          }
+        }
+      },
+      "properties": {
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/RiskEvidence"
+          },
+          "maxItems": 100,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "primary_detection_index": {
+          "anyOf": [
+            {
+              "maximum": 99,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Primary Detection Index"
+        },
+        "reasons": {
+          "items": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "title": "Reasons",
+          "type": "array"
+        },
+        "status": {
+          "enum": [
+            "observed",
+            "unknown",
+            "unavailable",
+            "conflict",
+            "expired"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "summary": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "summary",
+        "reasons"
+      ],
+      "then": {
+        "properties": {
+          "evidence": {
+            "minItems": 1
+          },
+          "primary_detection_index": {
+            "type": "integer"
+          }
+        }
+      },
+      "title": "RiskAssessment",
+      "type": "object"
+    },
+    "RiskEvidence": {
+      "additionalProperties": false,
+      "properties": {
+        "box_overlap": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Box Overlap"
+        },
+        "confidence": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "detection_index": {
+          "maximum": 99,
+          "minimum": 0,
+          "title": "Detection Index",
+          "type": "integer"
+        },
+        "relative_depth": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Relative Depth"
+        },
+        "road_overlap": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Road Overlap"
+        },
+        "visual_level": {
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "unknown"
+          ],
+          "title": "Visual Level",
+          "type": "string"
+        }
+      },
+      "required": [
+        "detection_index",
+        "confidence",
+        "visual_level"
+      ],
+      "title": "RiskEvidence",
       "type": "object"
     },
     "SessionLimits": {

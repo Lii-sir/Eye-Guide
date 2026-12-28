@@ -1,0 +1,9 @@
+# 独立开关，默认 false 保留原 YOLO/盲道/Fake 结果。真实融合要求三项观测完整。
+EYEGUIDE_FUSION_ENABLED=true
+EYEGUIDE_FUSION_MIN_CONFIDENCE=0.45
+EYEGUIDE_FUSION_MIN_BOX_OVERLAP=0.12
+EYEGUIDE_FUSION_MIN_ROAD_OVERLAP=0.02
+# box_overlap 是检测框下部 40% ROI 的掩码覆盖；road_overlap 是该 ROI 覆盖的盲道像素比例。
+# 重叠仅是图像候选，不代表物理占用。相对深度仅作同级目标排序，不套米制阈值。
+# 所需模型路径沿用 vision-local、blind-road-local、depth-local 的真实配置。
+# run_real_demo 默认 500ms TTL；固定样本功能验收须显式设置较长 TTL，不能宣称实时达标。

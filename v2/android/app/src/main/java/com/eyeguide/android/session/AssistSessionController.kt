@@ -128,7 +128,7 @@ class AssistSessionController(
         previous.activeSessionId?.let { cleanupSession(it, reason) }
         _state.update { it.copy(cloudConnection = CloudConnectionState.OFFLINE,
             activeSessionId = null, activeConnectionId = null, capabilities = null, limits = null,
-            lastHazardLevel = "unknown") }
+            lastHazardLevel = "unknown", riskSummary = null) }
     }
 
     fun stopAssist(reason: String = "user_stop") {
@@ -227,6 +227,7 @@ class AssistSessionController(
             val current = _state.value
             val decision = alertDecider.evaluate(message, nowElapsedMs(), current.limits?.resultTtlMs ?: 500.0, current.isMuted)
             _state.update { it.copy(framesReceivedResults = it.framesReceivedResults + 1,
+                riskSummary = message.risk?.summary,
                 framesExpiredDropped = it.framesExpiredDropped + if (decision.dropReason == "expired_ttl") 1 else 0,
                 lastHazardLevel = if (decision.dropReason == "expired_ttl" || message.status != "ok") "unknown" else message.hazardLevel) }
             if (decision.shouldSpeak) decision.text?.let { speaker.speak(it, decision.interruptCurrent) }
