@@ -84,7 +84,9 @@ def prepare_tls(directory: Path) -> tuple[Path, Path, Path]:
 
 
 @contextmanager
-def demo_environment(directory: Path, *, process_worker: bool = False, vision_config=None, session_limits=None):
+def demo_environment(directory: Path, *, process_worker: bool = False, vision_config=None, session_limits=None, test_identity_minutes=20):
+    if not 1 <= test_identity_minutes <= 180:
+        raise ValueError("本机测试身份期限需在1—180分钟内；不影响生产身份配置")
     directory.mkdir(parents=True, exist_ok=True)
     ca_path, cert_path, key_path = prepare_tls(directory)
     signing_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -120,7 +122,7 @@ def demo_environment(directory: Path, *, process_worker: bool = False, vision_co
         now = datetime.now(timezone.utc)
         for subject in ("demo-a", "demo-b"):
             token = jwt.encode({"iss": ISSUER, "aud": AUDIENCE, "sub": subject, "iat": now,
-                                "exp": now + timedelta(minutes=20), "client_id": "eyeguide-demo-android",
+                                "exp": now + timedelta(minutes=test_identity_minutes), "client_id": "eyeguide-demo-android",
                                 "jti": uuid4().hex}, signing_key, algorithm="RS256",
                                headers={"typ": "at+jwt", "kid": kid})
             (directory / (subject + ".token")).write_text(token, encoding="utf-8")

@@ -33,7 +33,7 @@ def attach_ai_environment(ai_python: Path):
 @contextmanager
 def service_environment(directory: Path, *, ai_python: Path, device="cpu", ttl_ms=500,
                         yolo_weights=None, blind_weights=None, blind_config=None, paddleseg_root=None, depth_dir=None,
-                        depth_max_input_edge=None):
+                        depth_max_input_edge=None, test_identity_minutes=20):
     attach_ai_environment(ai_python)
     log = logging.getLogger("eyeguide.runtime.inference_worker")
     if not log.handlers:
@@ -72,7 +72,8 @@ def service_environment(directory: Path, *, ai_python: Path, device="cpu", ttl_m
     os.environ.setdefault("EYEGUIDE_MODEL_START_TIMEOUT_SECONDS", "120")
     os.environ.setdefault("EYEGUIDE_INFERENCE_TIMEOUT_SECONDS", "30")
     limits = DEFAULT_LIMITS.model_copy(update={"result_ttl_ms": ttl_ms})
-    with demo_environment(directory, vision_config=config, session_limits=limits) as environment:
+    with demo_environment(directory, vision_config=config, session_limits=limits,
+                          test_identity_minutes=test_identity_minutes) as environment:
         yield environment
 
 

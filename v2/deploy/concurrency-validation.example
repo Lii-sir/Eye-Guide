@@ -1,0 +1,19 @@
+# 本机隔离验收；不是生产身份、Android实机或现场安全结论。
+# 仓库根目录，原规划2小时一轮；500ms固定，不提供延长帧TTL的选项。
+# .\v2\.venv-service\Scripts\python.exe -B v2/scripts/verify_concurrent_sessions.py --mode real --duration 7200 --interrupt-every 1800 --gap 3 --fps 5 --device cuda:0 --depth-max-input-edge 518 --output-dir v2/.local/concurrent/NEW
+# 新目录必须在v2/.local；既有权重只读。518为显式已交付选项，默认0不缩小深度输入。
+# 每30分钟A交替断连/停止并重建，B持续上传；不改系统网络、不强杀GPU，不重复做压力阶梯。
+# 同一参数短Fake只验协议/脚本，不用于推断真实容量：
+# .\v2\.venv\Scripts\python.exe -B v2/scripts/verify_concurrent_sessions.py --mode fake --duration 8 --interrupt-every 4 --gap 1 --output-dir v2/.local/concurrent/NEW-FAKE
+# 监看/最终复核（标准库，不加载模型）：
+# .\v2\.venv\Scripts\python.exe -B v2/scripts/inspect_concurrent_run.py --run-dir v2/.local/concurrent/NEW
+# ready事件含随机本机base_url，可据此使用diagnose_service.py及该目录CA/token/诊断快照。
+# completed表示流程断言完成，必须同时确认shutdown/worker_exited；草案实时目标另看draft_realtime_target_met。
+# duration_gate_2h只代表真实持续时长；不是P4所有项目通过。没有shutdown则为awaiting_shutdown。
+# 统计分母：timely_per_result=及时/收到结果，timely_per_accepted=及时/接受帧；过期与丢弃均须报告。
+# 延迟直方图包含已收到的过期帧；p95为桶上界。500ms窗口从测量开始划分，含计划断连和结束阶段。
+# 真正播报必须由Android再校验；would_speak仅客户端TTL/停止模拟，没有手机TTS验收。
+# CPU百分比100%为一个逻辑核；父进程包含API和压测编码，GPU为全设备含其他应用。
+# RSS为工作集，非私有提交内存。psutil为可选采样依赖，真实环境已存在，不会自动安装。
+# 普通联调测试身份仍默认20分钟；长测只显式使用覆盖本轮的127分钟本机签名身份，生产不变。
+# 不记录/提交令牌、图像、GPS或运行日志。只提交脚本/测试/此说明，V1保留。
