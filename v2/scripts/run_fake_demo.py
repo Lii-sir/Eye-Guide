@@ -126,7 +126,8 @@ def demo_environment(directory: Path, *, process_worker: bool = False, vision_co
             (directory / (subject + ".token")).write_text(token, encoding="utf-8")
         verifier = JwtAccessTokenVerifier(ISSUER, AUDIENCE, f"http://127.0.0.1:{jwks.server_port}/jwks")
         if vision_config is not None:
-            app = create_app(database, verifier, vision_config=vision_config, session_limits=session_limits)
+            app = create_app(database, verifier, vision_config=vision_config, session_limits=session_limits,
+                             diagnostics_path=directory / "runtime-diagnostics.json")
         elif process_worker:
             worker = ProcessVisionWorker(DemoVision, WorkerPolicy.from_environment(
                 max_sessions=2, max_frame_bytes=1_500_000), backend="fake")
@@ -134,7 +135,7 @@ def demo_environment(directory: Path, *, process_worker: bool = False, vision_co
         else:
             manager = SessionManager(DemoVision, SystemClock())
         if vision_config is None:
-            app = create_app(database, verifier, manager)
+            app = create_app(database, verifier, manager, diagnostics_path=directory / "runtime-diagnostics.json")
         yield app, ca_path, cert_path, key_path
     finally:
         database.close()

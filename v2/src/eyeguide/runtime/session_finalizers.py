@@ -8,9 +8,10 @@ logger = logging.getLogger(__name__)
 
 
 class SessionFinalizers:
-    def __init__(self) -> None:
+    def __init__(self, diagnostics=None) -> None:
         self._tasks: set[asyncio.Task] = set()
         self.failures = 0
+        self._diagnostics = diagnostics
 
     def track(self, task: asyncio.Task) -> None:
         self._tasks.add(task)
@@ -23,9 +24,13 @@ class SessionFinalizers:
                     "会话期限检查" if task.get_name() == "session-expiry" else "会话收尾")
         if task.cancelled():
             self.failures += 1
+            if self._diagnostics:
+                self._diagnostics.error("FINALIZER_FAILED", "finalizer")
             logger.error("%s任务被取消，不能视为已完成", category)
         elif task.exception() is not None:
             self.failures += 1
+            if self._diagnostics:
+                self._diagnostics.error("FINALIZER_FAILED", "finalizer")
             # 不输出数据库连接串、SQL 或原始异常内容。
             logger.error("%s失败：%s", category, type(task.exception()).__name__)
 

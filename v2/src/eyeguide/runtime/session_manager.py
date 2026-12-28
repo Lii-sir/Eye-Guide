@@ -30,6 +30,7 @@ class SessionManager:
         self._generation = 0
         self._sessions: dict[int, SessionRuntime] = {}
         self.frame_timings = deque(maxlen=64)
+        self.diagnostics = None
 
     def create(
         self,
@@ -58,6 +59,7 @@ class SessionManager:
             user_id=user_id or session_id,
             result_ttl_ms=result_ttl_ms,
             timing_sink=self.frame_timings.append,
+            diagnostics=self.diagnostics,
         )
         self._sessions[runtime.generation] = runtime
         return runtime
@@ -72,3 +74,9 @@ class SessionManager:
     def active_count(self) -> int:
         """统计尚未释放的运行实例，因此也包含正在停止的会话。"""
         return len(self._sessions)
+
+    def diagnostic_snapshot(self):
+        runtimes = list(self._sessions.values())
+        return {"active_or_stopping": len(runtimes),
+                "pending_frames": sum(runtime.pending_count for runtime in runtimes),
+                "stopping": sum(runtime.state.value == "stopping" for runtime in runtimes)}

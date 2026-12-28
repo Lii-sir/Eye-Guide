@@ -102,6 +102,7 @@ class ProcessVisionWorker:
         self.detail = "not_started"
         self.restarts = 0
         self.startup_timings = {}
+        self.diagnostics = None
         self._recovery_task = None
         self._factory = factory
         self._process = None
@@ -139,6 +140,7 @@ class ProcessVisionWorker:
         if self.restarts >= self.policy.max_restarts:
             self.detail = "restart_exhausted"
             self._disabled = True
+            self._report_failure("WORKER_RESTART_EXHAUSTED")
             return
         if self._recovery_task is not None and not self._recovery_task.done():
             return
@@ -162,10 +164,21 @@ class ProcessVisionWorker:
                     self.detail = "runtime_unavailable"
                     self._retry_at = asyncio.get_running_loop().time() + self.policy.restart_delay
                     logger.warning("工作器后台恢复失败：%s", type(error).__name__)
+                    self._report_failure("WORKER_RECOVERY_FAILED")
         self._recovery_task = asyncio.create_task(recover(), name="inference-recovery")
 
     def capabilities_snapshot(self):
         return dict(self._caps)
+
+    def diagnostic_snapshot(self):
+        return {"ready": self.is_ready, "state": self.detail, "backend": self.backend,
+                "restarts": self.restarts, "restart_budget": self.policy.max_restarts,
+                "in_flight": int(self._busy), "waiting_sessions": max(0, len(self._tickets) - int(self._busy)),
+                "capabilities": self.capabilities_snapshot()}
+
+    def _report_failure(self, code):
+        if self.diagnostics:
+            self.diagnostics.error(code, "worker")
 
     def model_versions_snapshot(self):
         return dict(self._versions)
@@ -293,6 +306,7 @@ class ProcessVisionWorker:
         perception_available = any(self._caps.values())
         self.detail = "ready" if self.backend == "fake" or perception_available else "models_unavailable"
         if self.detail != "ready":
+            self._report_failure("MODEL_UNAVAILABLE")
             logger.warning("感知模型不可用：%s", details)
             # 加载失败可能留下部分模型内存；退出整个进程，修复配置后需显式重启服务。
             self._disabled = True
@@ -309,7 +323,9 @@ class ProcessVisionWorker:
             except Exception as error:
                 self._disabled = True
                 self._caps = dict(CAPABILITIES)
-                self.detail = "startup_timeout" if isinstance(error, TimeoutError) else "startup_failed"
+                timed_out = isinstance(error, (TimeoutError, asyncio.TimeoutError))
+                self.detail = "startup_timeout" if timed_out else "startup_failed"
+                self._report_failure("WORKER_START_TIMEOUT" if timed_out else "WORKER_START_FAILED")
                 await self._retire()
                 logger.warning("推理工作器启动失败：%s", type(error).__name__)
 
@@ -331,6 +347,7 @@ class ProcessVisionWorker:
                 if self.restarts >= self.policy.max_restarts:
                     self.detail = "restart_exhausted"
                     self._disabled = True
+                    self._report_failure("WORKER_RESTART_EXHAUSTED")
                     logger.warning("推理工作器重启预算已耗尽，需人工检查并重启服务")
                     return self._unavailable()
                 if loop.time() < self._retry_at:
@@ -355,11 +372,13 @@ class ProcessVisionWorker:
                 self._caps = {name: bool(result.capabilities.get(name, False)) for name in CAPABILITIES}
                 self.detail = "model_runtime_unavailable" if result.status == "unavailable" else "ready"
                 if result.status == "unavailable":
+                    self._report_failure("MODEL_UNAVAILABLE")
                     await self._retire()
                     self.detail = "runtime_unavailable"
                     self._retry_at = loop.time() + self.policy.restart_delay
                 return result
             except Exception as error:
+                self._report_failure("INFERENCE_TIMEOUT" if isinstance(error, (TimeoutError, asyncio.TimeoutError)) else "MODEL_UNAVAILABLE")
                 self._caps = dict(CAPABILITIES)
                 self.detail = "runtime_unavailable"
                 await self._retire()

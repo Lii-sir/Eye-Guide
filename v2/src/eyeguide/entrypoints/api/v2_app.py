@@ -1,6 +1,8 @@
 """已鉴权 V2 接口与应用生命周期；和旧本地 Fake API 分开启动。"""
 
 import asyncio
+from dataclasses import asdict
+import os
 from functools import partial
 from contextlib import asynccontextmanager
 from uuid import UUID, uuid4
@@ -41,6 +43,7 @@ from eyeguide.runtime.connection_admission import ResourceBudget, ResourceLimits
 from eyeguide.runtime.session_manager import SessionManager
 from eyeguide.runtime.session_finalizers import SessionFinalizers
 from eyeguide.runtime.inference_worker import ProcessVisionWorker, WorkerPolicy
+from eyeguide.runtime.diagnostics import RuntimeDiagnostics, publish_snapshots
 
 
 def create_app(
@@ -55,6 +58,7 @@ def create_app(
     session_lifetime_policy: SessionLifetimePolicy | None = None,
     instance_policy: InstanceLeasePolicy | None = None,
     vision_config: VisionConfig | None = None,
+    diagnostics_path=None,
 ) -> FastAPI:
     """通过 --factory 启动；测试必须显式注入数据库与验证器，不能靠环境绕过鉴权。"""
     owns_database = database is None
@@ -80,9 +84,13 @@ def create_app(
                 post_processor_factory=(lambda: HazardPostProcessor(clock, fusion=vision.fusion))
                 if vision.backend in ("yolo", "blind-road", "depth") else None)
     manager = session_manager
+    diagnostics = RuntimeDiagnostics()
+    manager.diagnostics = diagnostics
     inference_worker = manager.inference_worker
+    if inference_worker is not None:
+        inference_worker.diagnostics = diagnostics
     session_service = SessionService(clock)
-    finalizers = SessionFinalizers()
+    finalizers = SessionFinalizers(diagnostics)
     lifetime = SessionLifetime(database, clock, session_lifetime_policy or SessionLifetimePolicy())
     instances = RuntimeInstanceService(database, instance_policy or InstanceLeasePolicy.from_environment(), instance_clock)
     shutdown_handlers = []
@@ -116,7 +124,7 @@ def create_app(
                 pass
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI):
+    async def service_lifespan(app: FastAPI):
         sweeper = None
         renewer = None
         try:
@@ -153,6 +161,38 @@ def create_app(
             if owns_database:
                 database.close()
 
+    def readiness():
+        try:
+            instances.ensure_available()
+        except SQLAlchemyError:
+            return {"ready": False, "reason": "storage_unavailable"}
+        except IdentityError:
+            return {"ready": False, "reason": "instance_unavailable"}
+        ready = inference_worker is None or inference_worker.is_ready
+        return {"ready": ready, "reason": "ready" if ready else "model_unavailable"}
+
+    async def diagnostic_snapshot():
+        summary = diagnostics.snapshot()
+        # 周期快照不探测数据库，以免故障库拖住诊断/关闭；就绪必须另查 /readyz。
+        summary["service"] = {"closing": instances.closing,
+            "ready": False if instances.closing else None, "readiness_probe": "/readyz"}
+        summary["sessions"] = manager.diagnostic_snapshot()
+        counts = summary["counters"]
+        summary["resources"] = {"open_streams": max(0, counts["connections_opened"] - counts["connections_closed"]),
+            "connection_claims": resources.connections.active_count, "image_validations": resources.images.active_count,
+            "limits": asdict(resources.limits)}
+        summary["worker"] = inference_worker.diagnostic_snapshot() if inference_worker else {
+            "ready": True, "state": "inline_fake", "backend": "fake", "restarts": 0}
+        summary["finalizers"] = {"pending": finalizers.pending_count, "failures": finalizers.failures}
+        return summary
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        path = diagnostics_path or os.environ.get("EYEGUIDE_DIAGNOSTICS_FILE") or None
+        async with publish_snapshots(path, diagnostic_snapshot, diagnostics):
+            async with service_lifespan(app):
+                yield
+
     errors = {status: {"model": ErrorResponse} for status in (400, 401, 403, 404, 409, 503)}
     # 通配 4XX 避免框架自动文档额外宣称默认 422，而实际校验错误统一返回 400。
     errors["4XX"] = {"model": ErrorResponse}
@@ -163,21 +203,26 @@ def create_app(
     app.state.runtime_instance = instances
     app.state.inference_worker = inference_worker
     app.state.session_manager = manager
+    app.state.diagnostics = diagnostics
+    app.state.diagnostic_snapshot = diagnostic_snapshot
+
+    @app.get("/healthz", include_in_schema=False)
+    def health_status():
+        return {"alive": True}
 
     @app.get("/readyz", include_in_schema=False)
     def ready_status():
-        try:
-            instances.ensure_available()
-            ready = inference_worker is None or inference_worker.is_ready
-        except (IdentityError, SQLAlchemyError):
-            ready = False
-        return JSONResponse({"ready": ready, "inference": inference_worker.detail if inference_worker else "fake"},
-                            status_code=200 if ready else 503)
+        status = readiness()
+        return JSONResponse({**status, "inference": inference_worker.detail if inference_worker else "fake"},
+                            status_code=200 if status["ready"] else 503)
 
-    def error_response(request: Request, status: int, code: str, message: str, retryable: bool = False) -> JSONResponse:
+    def error_response(request: Request, status: int, code: str, message: str, retryable: bool = False,
+                       *, diagnostic_code=None) -> JSONResponse:
         body = ErrorResponse(error=ApiError(
             code=code, message=message, retryable=retryable, request_id=uuid4()
         ))
+        diagnostics.error(diagnostic_code or code, "storage" if diagnostic_code == "STORAGE_UNAVAILABLE" else "http",
+                          request_id=body.error.request_id)
         headers = {"WWW-Authenticate": "Bearer"} if status == 401 else None
         return JSONResponse(body.model_dump(mode="json"), status_code=status, headers=headers)
 
@@ -198,7 +243,8 @@ def create_app(
 
     @app.exception_handler(SQLAlchemyError)
     async def storage_error(request: Request, error: SQLAlchemyError) -> JSONResponse:
-        return error_response(request, 503, "INTERNAL_ERROR", "数据服务暂不可用", True)
+        return error_response(request, 503, "INTERNAL_ERROR", "数据服务暂不可用", True,
+                              diagnostic_code="STORAGE_UNAVAILABLE")
 
     def current_identity(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)) -> VerifiedIdentity:
         if credentials is None:
@@ -272,6 +318,7 @@ def create_app(
             service, database, verifier, current_identity, manager, session_service, finalizers,
             clock=clock, limits=session_limits, policy=connection_policy,
             resources=resources,
+            diagnostics=diagnostics,
             lifetime=lifetime,
             instances=instances, shutdown_handlers=shutdown_handlers,
         )

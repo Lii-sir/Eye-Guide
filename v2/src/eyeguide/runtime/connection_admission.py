@@ -82,11 +82,16 @@ class ConnectionSlots:
                 self._claims.pop(session_id)
                 self._quota.release(claim_id)
 
+    @property
+    def active_count(self):
+        return self._quota.active_count
+
 
 class ResourceBudget:
     """同一应用的正式路径和兼容路径共用预算，不宣称跨进程全局配额。"""
 
     def __init__(self, limits: ResourceLimits) -> None:
+        self.limits = limits
         self.connections = ConnectionSlots(limits)
         self.images = UserQuota(limits.max_image_validations, limits.max_user_image_validations)
 

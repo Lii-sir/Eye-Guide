@@ -169,6 +169,7 @@ def build_v2_session_router(
     *,
     clock: Clock,
     resources: ResourceBudget,
+    diagnostics,
     lifetime: SessionLifetime,
     instances: RuntimeInstanceService,
     shutdown_handlers: list,
@@ -366,6 +367,7 @@ def build_v2_session_router(
     async def session_stream(websocket: WebSocket, session_id: UUID) -> None:
         token = _extract_bearer_token(websocket)
         if token is None:
+            diagnostics.error("AUTH_REQUIRED", "stream")
             await websocket.close(code=1008)
             return
         try:
@@ -374,30 +376,49 @@ def build_v2_session_router(
             user = await asyncio.to_thread(identity_service.current_user, identity)
             record = await asyncio.to_thread(_require_owned_session, user.user_id, session_id)
             await asyncio.to_thread(identity_service.require_active_device, identity, record.device_id)
-        except IdentityError:
+        except IdentityError as error:
+            diagnostics.error(error.code, "stream")
             await websocket.close(code=1008)
+            return
+        except SQLAlchemyError:
+            diagnostics.error("STORAGE_UNAVAILABLE", "storage")
+            await websocket.close(code=1013)
             return
 
         if record.state in ("stopping", "ended", "interrupted"):
+            diagnostics.error("SESSION_CLOSED", "stream", session_id=session_id)
             await websocket.close(code=1008)
             return
 
         worker = session_manager.inference_worker
         if worker is not None and not worker.is_ready:
+            diagnostics.error("MODEL_UNAVAILABLE", "stream", session_id=session_id)
             worker.request_recovery()
             await deny_model_unavailable(websocket, worker.detail)
             return
         try:
             claim_id = slots.claim(session_id, user.user_id)
         except IdentityError:
+            diagnostics.error("CONNECTION_QUOTA", "admission", session_id=session_id)
             await deny_connection_busy(websocket)
             return
         if claim_id is None:
+            diagnostics.error("CONNECTION_CONFLICT", "admission", session_id=session_id)
             await websocket.close(code=1008, reason="CONNECTION_CONFLICT")
             return
         try:
             await serve_claimed_stream(websocket, session_id, token, identity, user, record, claim_id)
+        except SQLAlchemyError:
+            diagnostics.error("STORAGE_UNAVAILABLE", "storage", session_id=session_id, connection_id=claim_id)
+            if (websocket.client_state != WebSocketState.DISCONNECTED
+                    and websocket.application_state != WebSocketState.DISCONNECTED):
+                try:
+                    await asyncio.wait_for(websocket.close(code=1013), policy.send_timeout_seconds)
+                except (asyncio.TimeoutError, RuntimeError, WebSocketDisconnect):
+                    pass
         finally:
+            if getattr(websocket.state, "diagnostics_connected", False):
+                diagnostics.inc("connections_closed")
             binding = active_runtimes.get(session_id)
             # 未建立运行时的握手失败可立即释放；已建立的占用必须等真正收尾。
             if binding is None or binding.connection_id != claim_id:
@@ -408,6 +429,8 @@ def build_v2_session_router(
         user: User, record: AssistSessionRecord, connection_id: UUID,
     ) -> None:
         await asyncio.wait_for(websocket.accept(), policy.send_timeout_seconds)
+        websocket.state.diagnostics_connected = True
+        diagnostics.inc("connections_opened")
         try:
             with database.transaction() as repository:
                 now = lifetime.now()
@@ -418,9 +441,11 @@ def build_v2_session_router(
                     instance_id=instances.instance_id, instance_now=instances.write_time())
                 repository.expire_unconnected_sessions(cutoff, now, user.user_id)
         except InstanceOwnershipError:
+            diagnostics.error("SESSION_CLOSED", "stream", session_id=session_id, connection_id=connection_id)
             await websocket.close(code=1001, reason="SESSION_CLOSED")
             return
         if active_record is None or active_record.state != "active":
+            diagnostics.error("CONNECTION_CONFLICT", "stream", session_id=session_id, connection_id=connection_id)
             await websocket.close(code=1008, reason="CONNECTION_CONFLICT")
             return
 
@@ -428,9 +453,9 @@ def build_v2_session_router(
         connected = True
         stop_event = asyncio.Event()
 
-        async def send_dict(payload: dict[str, Any]) -> None:
+        async def send_dict(payload: dict[str, Any]):
             if not connected or (stop_event.is_set() and payload.get("type") != "session.stopped"):
-                return
+                return False
             if (payload.get("type") in ("frame.result", "session.ready")
                     or payload.get("error", {}).get("code") == "MODEL_UNAVAILABLE"):
                 # 初始化或推理期间可能失去租约，迟到结果和模型错误同样须复核。
@@ -438,10 +463,21 @@ def build_v2_session_router(
                     await lease.check()
                 except IdentityError as error:
                     reject(error)
-                    return
+                    return False
             async with send_lock:
                 if connected and (not stop_event.is_set() or payload.get("type") == "session.stopped"):
-                    await asyncio.wait_for(websocket.send_json(payload), policy.send_timeout_seconds)
+                    try:
+                        await asyncio.wait_for(websocket.send_json(payload), policy.send_timeout_seconds)
+                    except Exception as error:
+                        if payload.get("type") != "frame.result":
+                            diagnostics.error("SEND_TIMEOUT" if isinstance(error, (TimeoutError, asyncio.TimeoutError)) else "SEND_FAILED", "send",
+                                              session_id=session_id, connection_id=connection_id)
+                        raise
+                    if payload.get("type") == "error":
+                        diagnostics.error(payload["error"]["code"], "stream", request_id=payload["error"]["request_id"],
+                                          session_id=session_id, connection_id=connection_id)
+                    return True
+            return False
 
         def format_result(output: FrameOutput) -> dict[str, Any]:
             return frame_result_message(output, session_id, connection_id).model_dump(mode="json")
@@ -468,6 +504,7 @@ def build_v2_session_router(
                 user_id=str(user.user_id), result_ttl_ms=limits.result_ttl_ms,
             )
         except Exception as error:
+            diagnostics.error("MODEL_UNAVAILABLE", "runtime", session_id=session_id, connection_id=connection_id)
             logger.error("会话运行时初始化失败：%s", type(error).__name__)
             await asyncio.to_thread(_finish_persisted, user.user_id, session_id, "connection_lost", None)
             await websocket.close(code=1011, reason="MODEL_UNAVAILABLE")
@@ -509,6 +546,7 @@ def build_v2_session_router(
         def reject(error: IdentityError, close_code: int | None = None) -> None:
             if stop_event.is_set():
                 return
+            diagnostics.error(error.code, "connection", session_id=session_id, connection_id=connection_id)
             binding.failure = error
             binding.close_code = close_code
             reason: EndReason = (
@@ -586,6 +624,7 @@ def build_v2_session_router(
                     await refuse(parsed.seq, error)
                     continue
                 if isinstance(parsed, FrameMessage) and not admission.allow_upload():
+                    diagnostics.error("UPLOAD_RATE_LIMIT", "admission", session_id=session_id, connection_id=connection_id)
                     await refuse(parsed.seq, IdentityError("BUSY", "上传速率超限，请降低帧率", retryable=True))
                     continue
 
@@ -630,6 +669,7 @@ def build_v2_session_router(
                         continue
                     ticket = resources.images.claim(user.user_id)
                     if ticket is None:
+                        diagnostics.error("IMAGE_QUOTA", "admission", session_id=session_id, connection_id=connection_id)
                         await refuse(parsed.seq, IdentityError("BUSY", "图像校验资源配额已满", retryable=True))
                         continue
                     try:
@@ -659,6 +699,8 @@ def build_v2_session_router(
                     try:
                         image_error = await asyncio.wait_for(asyncio.shield(check), policy.image_validation_timeout_seconds)
                     except asyncio.TimeoutError:
+                        diagnostics.error("IMAGE_VALIDATION_TIMEOUT", "image_validation", session_id=session_id,
+                                          connection_id=connection_id)
                         await refuse(parsed.seq, IdentityError("BUSY", "图像校验超时，请稍后重试", retryable=True))
                         continue
                     except Exception:
@@ -722,7 +764,8 @@ def build_v2_session_router(
                     await send_dict(stop_msg.model_dump(mode="json"))
                     break
         except WebSocketDisconnect:
-            pass
+            if not stop_event.is_set():
+                diagnostics.error("CONNECTION_LOST", "connection", session_id=session_id, connection_id=connection_id)
         finally:
             connected = False
             if watcher is not None:

@@ -148,6 +148,12 @@ async def verify(args, app, base, ssl_context, directory, emit):
         await run_session(await session())
         await run_session(await session(), stop_in_flight=True)
         assert app.state.inference_worker.pid == pid, "models reloaded across sessions"
+        diagnostics = await app.state.diagnostic_snapshot()
+        assert diagnostics["sessions"]["active_or_stopping"] == 0
+        assert diagnostics["resources"]["connection_claims"] == 0
+        assert diagnostics["resources"]["open_streams"] == 0
+        assert diagnostics["counters"]["frames_accepted"] == len(ttl_outcomes) + 1
+        emit({"event": "diagnostics", "snapshot": diagnostics})
         emit({"event": "passed", "models_reused": True, "late_results": 0,
               "realtime_all_frames_within_ttl": all(ttl_outcomes),
               "expired_frames": sum(not value for value in ttl_outcomes), "frame_count": len(ttl_outcomes)})

@@ -21,6 +21,7 @@ from eyeguide.domain.risk_policy import HazardPostProcessor
 from eyeguide.domain.session import DetectedObject, FrameJob, SpeechCandidate, VisionResult
 from eyeguide.entrypoints.api.v2_app import create_app
 from eyeguide.runtime.inference_worker import ProcessVisionWorker, WorkerPolicy
+from eyeguide.runtime.diagnostics import RuntimeDiagnostics
 from eyeguide.runtime.session_manager import SessionManager
 from identity_support import TokenFixture, migrate
 
@@ -143,6 +144,7 @@ class ProcessWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.directory = Path(directory.name)
         self.worker = ProcessVisionWorker(ControlledFactory(directory.name), WorkerPolicy(
             start_timeout=8, inference_timeout=.3, restart_delay=.03))
+        self.worker.diagnostics = RuntimeDiagnostics()
         self.addAsyncCleanup(self.worker.close)
 
     def job(self, name, payload, seq=1, *, received=None):
@@ -195,6 +197,7 @@ class ProcessWorkerTests(unittest.IsolatedAsyncioTestCase):
         await self.worker.start()
         pid = self.worker.pid
         unavailable = await asyncio.wait_for(self.infer(b"hang"), 4)
+        self.assertEqual(self.worker.diagnostics.snapshot()["errors_by_reason"]["INFERENCE_TIMEOUT"], 1)
         self.assertEqual((unavailable.status, unavailable.hazard_level, unavailable.speech), ("unavailable", "unknown", None))
         self.assertNotIn(pid, [p.pid for p in multiprocessing.active_children()])
         self.worker.request_recovery()
@@ -210,6 +213,7 @@ class ProcessWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.infer(b"no-more-restarts")).status, "unavailable")
         self.assertIsNone(self.worker.pid)
         self.assertEqual(len((self.directory / "loads").read_text().splitlines()), 3)
+        self.assertEqual(self.worker.diagnostics.snapshot()["errors_by_reason"]["WORKER_RESTART_EXHAUSTED"], 1)
         broken = ProcessVisionWorker(ControlledFactory(str(self.directory), fail_start=True), WorkerPolicy(start_timeout=8))
         try:
             await broken.start()

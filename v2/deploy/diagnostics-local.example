@@ -1,0 +1,21 @@
+# 可选变量清单，不自动加载。生产默认不落文件；每个 API 进程必须使用独立路径。
+# 此处路径仅为本机例子；运维目录只允许服务/运维账号读取，不得作为 Web 静态目录。
+EYEGUIDE_DIAGNOSTICS_FILE=v2/.local/operations/runtime-diagnostics.json
+# 当前部署单 API 进程；不要让多 workers 互相覆盖同一文件或把本机配额当集群配额。
+# 进程启动起累计、重启清零；看 epoch/started_at，快照每5秒原子更新，关闭时写最终状态。
+# 无图片/GPS/令牌/异常原文；最近最多32个脱敏原因事件、固定延迟桶，无逐帧落盘。
+# Fake/real 本地入口已自动写入各自 --state-dir/runtime-diagnostics.json。
+# 存活: curl.exe --cacert v2/.local/fake-demo/ca.crt https://localhost:8443/healthz
+# 可用: curl.exe --cacert v2/.local/fake-demo/ca.crt https://localhost:8443/readyz
+# 完整诊断（仓库根目录；不输出 token，不关闭 TLS，不跟随跳转）:
+# .\v2\.venv\Scripts\python.exe -B v2/scripts/diagnose_service.py --ca v2/.local/fake-demo/ca.crt --token-file v2/.local/fake-demo/demo-a.token --snapshot-file v2/.local/fake-demo/runtime-diagnostics.json
+# 加 --session-id UUID 只读取该凭据本人的会话；他人会话仍404。没有全局指标 HTTP 接口。
+# frames_accepted: 图像/权限校验通过后进入最新帧槽；frames_processed: 返回观测（含 expired/unavailable）。
+# frames_expired: 服务端 TTL 标成 expired 的处理结果；不是手机端完整过期率，不与丢帧简单相加。
+# frames_dropped_replaced: 等待帧被覆盖；frames_dropped_stop_pending: 停止/异常退出时尚未执行的等待帧。
+# results_suppressed_stop/send: 已完成推理但停止/断连/失去租约未发送；results_sent: WebSocket 发送完成（不代表手机播报）。
+# queue_ms: 入槽至取得执行资格；inference_ms: 工作器 RPC/内联分析；server_result_age_ms: 入槽至发送完成。
+# 服务端年龄不含手机采集/编码/公网传输/入槽前的图像验证；client_capture_to_result_ms 明确 not_observed。
+# 延迟 count/mean/max/固定互斥桶为整次进程累计；不是最近窗口或精确分位数。
+# errors_by_reason 是观测事件次数：准入明细与返回 BUSY 可各记一次；不是去重的失败请求数。
+# 周期快照不访问数据库；运行时 service.ready=null 表示另查 /readyz，不是假定数据库可用。

@@ -13,7 +13,7 @@ from eyeguide.ports.inference import FrameInference, InferenceStopped
 from eyeguide.runtime.latest_frame_slot import LatestFrameSlot
 
 
-SendMessage = Callable[[dict], Awaitable[None]]
+SendMessage = Callable[[dict], Awaitable[bool | None]]
 ResultFormatter = Callable[[FrameOutput], dict]
 ErrorFormatter = Callable[[FrameJob, Exception], dict]
 
@@ -81,6 +81,7 @@ class SessionRuntime:
         user_id: str = "",
         result_ttl_ms: float | None = None,
         timing_sink=None,
+        diagnostics=None,
     ) -> None:
         self.session_id = session_id
         self.generation = generation
@@ -94,6 +95,7 @@ class SessionRuntime:
         self._inference_key = f"{session_id}:{generation}"
         self._result_ttl_ms = result_ttl_ms
         self._timing_sink = timing_sink
+        self._diagnostics = diagnostics
         self._post_processor = post_processor
         self._format_result = format_result or _default_format_result
         self._format_error = format_error or _default_format_error
@@ -113,8 +115,12 @@ class SessionRuntime:
             raise RuntimeError("session is stopping")
         replaced = await self._slot.put(job)
         self.frames_received += 1
+        if self._diagnostics:
+            self._diagnostics.inc("frames_accepted")
         if replaced is not None:
             self.dropped_pending_frames += 1
+            if self._diagnostics:
+                self._diagnostics.inc("frames_dropped_replaced")
         return replaced
 
     def wake(self) -> None:
@@ -134,6 +140,8 @@ class SessionRuntime:
             discarded = await self._slot.close()
             if discarded is not None:
                 self.dropped_pending_frames += 1
+                if self._diagnostics:
+                    self._diagnostics.inc("frames_dropped_stop_pending")
             if self._inference is not None:
                 self._inference.cancel_waiting(self._inference_key)
         if self.state is SessionState.STOPPED:
@@ -184,11 +192,19 @@ class SessionRuntime:
                     if self._post_processor is not None and self.state is SessionState.ACTIVE:
                         result = self._post_processor.process(job, result)
                     fusion_done = self._clock.monotonic()
+                    if self._diagnostics:
+                        received = job.received_elapsed_ms / 1000 if job.received_elapsed_ms is not None else started
+                        self._diagnostics.observe("queue_ms", max(0, started - received) * 1000)
+                        self._diagnostics.observe("inference_ms", (model_done - started) * 1000)
                 except InferenceStopped:
                     break
                 except Exception as exc:
                     if job is None:
                         job = await self._slot.take()
+                    if self._diagnostics:
+                        if job is not None:
+                            self._diagnostics.inc("frames_failed")
+                        self._diagnostics.error("MODEL_UNAVAILABLE", "runtime", session_id=self.session_id)
                     if self.state is SessionState.ACTIVE and job is not None:
                         try:
                             await self._send(self._format_error(job, exc))
@@ -196,8 +212,14 @@ class SessionRuntime:
                             break
                     continue
                 self.frames_processed += 1
+                if self._diagnostics:
+                    self._diagnostics.inc("frames_processed")
+                    if result.status == "expired":
+                        self._diagnostics.inc("frames_expired")
                 if self.state is not SessionState.ACTIVE:
                     # 分析已经完成也要抑制停止后返回的结果，计数仍如实保留。
+                    if self._diagnostics:
+                        self._diagnostics.inc("results_suppressed_stop")
                     continue
                 output = FrameOutput(
                     job=job,
@@ -207,7 +229,13 @@ class SessionRuntime:
                 )
                 try:
                     send_started = self._clock.monotonic()
-                    await self._send(self._format_result(output))
+                    delivered = await self._send(self._format_result(output))
+                    if self._diagnostics:
+                        self._diagnostics.inc("results_sent" if delivered is not False else "results_suppressed_send")
+                        self._diagnostics.observe("send_ms", (self._clock.monotonic() - send_started) * 1000)
+                        if delivered is not False:
+                            received = job.received_elapsed_ms / 1000 if job.received_elapsed_ms is not None else started
+                            self._diagnostics.observe("server_result_age_ms", (self._clock.monotonic() - received) * 1000)
                     if self._timing_sink is not None:
                         ended = self._clock.monotonic()
                         received = job.received_elapsed_ms / 1000 if job.received_elapsed_ms is not None else started
@@ -217,9 +245,18 @@ class SessionRuntime:
                             "fusion_ms": round((fusion_done-model_done)*1000, 3),
                             "send_validation_ms": round((ended-send_started)*1000, 3),
                             "server_total_ms": round((ended-received)*1000, 3)})
-                except Exception:
+                except Exception as error:
+                    if self._diagnostics:
+                        self._diagnostics.error("SEND_TIMEOUT" if isinstance(error, (TimeoutError, asyncio.TimeoutError))
+                                                else "SEND_FAILED", "send", session_id=self.session_id)
                     break
         finally:
+            # 发送失败也可能结束 worker；清掉尚未执行的单槽帧，不能漏算或继续持有图像。
+            discarded = await self._slot.close()
+            if discarded is not None:
+                self.dropped_pending_frames += 1
+                if self._diagnostics:
+                    self._diagnostics.inc("frames_dropped_stop_pending")
             # 正常停止或发送失败都要通知管理器移除该代次，避免残留活动记录。
             self.state = SessionState.STOPPED
             self._on_stopped(self.session_id, self.generation)
