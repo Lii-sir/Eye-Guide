@@ -40,6 +40,18 @@ def body(device_id=None):
 
 
 class NavigationTests(unittest.TestCase):
+    def test_amap_empty_walking_result_keeps_no_route_or_guidance(self):
+        # 高德成功响应但无paths仍属不可用；不能变成Demo、空路线或安全提示。
+        provider = AmapWalking("fixture-key")
+        service = NavigationService(provider, Clock())
+        user = uuid4()
+        with patch.object(provider, "_request", return_value={"status": "1", "route": {"paths": []}}):
+            with self.assertRaises(IdentityError) as error:
+                service.plan(user, PlanWalkingRoute.model_validate(body()), uuid4(), lambda: None)
+        self.assertEqual(error.exception.code, "MAP_UNAVAILABLE")
+        self.assertIn("未找到步行路线", error.exception.message)
+        self.assertFalse(service._records)
+
     def test_amap_replay_search_gps_conversion_and_bounded_steps(self):
         provider = AmapWalking("fixture-key", "fixture-secret")
         payloads = [{"status": "1", "pois": [{"id": "test-poi", "name": "测试点", "address": [], "location": "116.4,39.9"}]},

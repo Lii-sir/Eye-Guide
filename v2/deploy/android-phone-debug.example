@@ -42,6 +42,16 @@
 # 首轮用户手动允许相机，前台开始/结果/语音/停止；导航先手选公开起终点，不采个人位置作样本。
 # TTS实际声音/权限、浏览器CA/回调、相机负载/500ms及后台行为必须真机确认，APK构建不替代。
 #
+# 手机尚不可用时的独立真实地图验收（复用运行中的同一候选，不下载/启动服务）：
+# .\v2\.venv\Scripts\python.exe -B v2/scripts/verify_candidate_map.py --run-dir v2/.local/candidates/PHONE-NEW --exercise-public-route
+# 显式调用2次真实POI搜索及1次步行：北京王府井地铁站→东单地铁站；使用合成账户Code+PKCE及正式API。
+# 核对GCJ02预览、确认/重复/手动推进一次/结束、停止后迟到提示拒绝；最后撤销本次新设备并退出IdP。
+# 不代表走过路线/安全到达，不读取手机定位，不开启高德自动推进，也不会把地图故障替换为Demo。
+# 输出只含公开地标与汇总；map-verification.json留在忽略的候选目录，不提交凭据或运行报告。
+# 不做自动重试、POI遍历或压力测试；无路线降级用test_navigation中的空paths受控用例单独验证，
+# 不伪造真实高德返回“无路线”的验收结论；map_mode=amap_configured_not_verified只表明配置，
+# 实际本轮结果看map-verification.json，并与手机/现场验收严格区分。
+#
 # 结束联调：
 # .\v2\.venv-service\Scripts\python.exe -B v2/scripts/candidate.py stop --run-dir v2/.local/candidates/PHONE-NEW
 # 拔USB后reverse失效，重连用forward重新建立。测试证书仅联调使用，由用户自行管理信任。
