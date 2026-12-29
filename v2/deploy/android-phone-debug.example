@@ -1,0 +1,48 @@
+# SDK/真机交付入口（仅项目工具/缓存，不修改系统Java/PATH/防火墙，不安装OEM驱动）。
+# SDK35、Build Tools34.0.0、platform-tools37.0.3已按用户明确许可安装到v2/.local/android-sdk。
+# 第一次构建发现PyCharm裁剪Java没有jlink；使用固定官方Temurin21.0.13.1+2完整JDK：
+# .\v2\.venv\Scripts\python.exe -B v2/scripts/prepare_android_jdk.py
+# 下载复用prepare_oidc验证器，支持有界Range续传，完整SHA256必须匹配才提取/执行。
+# 归档/来源/许可在v2/.local/android-jdk，已准备时直接复用，不覆盖重下。
+#
+# 构建（仓库v2/android目录）：
+# $env:JAVA_HOME=(Resolve-Path '../.local/android-jdk/21.0.13.1_2/runtime/jdk-21.0.13.1+2').Path
+# $env:GRADLE_USER_HOME=(Resolve-Path .gradle-local).Path
+# $env:ANDROID_USER_HOME=(Resolve-Path '../.local/private/android-user/.android').Path
+# $env:ANDROID_SDK_HOME=(Resolve-Path '../.local/private/android-user').Path
+# .\gradlew.bat :app:testDebugUnitTest :app:assembleDebug --no-daemon --console=plain
+# 环境检查现在也查javac/jlink；不再仅凭java -version宣布可构建，不自动启动默认ADB。
+# APK在app/build/outputs/apk/debug/app-debug.apk，仅本机留存，不入Git。
+#
+# 以下从仓库根运行，所有设备序列号只在内存，不输出/提交：
+# .\v2\.venv\Scripts\python.exe -B v2/scripts/android_device.py status
+# 专用ADB端口5038。Windows原生ADB默认用户认证密钥由SDK按系统用户目录维护；
+# ANDROID_USER_HOME不能重定向该原生密钥；不读取/覆盖/删除它，不改系统设置。
+# 不同工具/现有5037服务不混用；环境检查只读，显式设备入口才启动项目ADB。
+# 当前变更操作限定V2171A；其他设备必须显式传--expected-model 操作者确认的型号。
+#
+# 安装/启动：
+# .\v2\.venv\Scripts\python.exe -B v2/scripts/android_device.py install
+# .\v2\.venv\Scripts\python.exe -B v2/scripts/android_device.py launch
+# install -r保留数据；不自动卸载、不降级、不绕USB安装或手机安全确认。
+# INSTALL_FAILED_ABORTED/USER_RESTRICTED/Timeout不能当成功，以status的package_install_confirmed核查。
+# 自动安装被手机中止时，可把同一APK放到Download联调目录，让用户经系统文件管理器正常确认安装。
+# 不替用户输入屏幕PIN、真实账号密码或改手机安全策略。
+#
+# 候选服务（新目录，真实IdP/PG/模型，私有地图配置，非生产公网）：
+# .\v2\.venv-service\Scripts\python.exe -B v2/scripts/candidate.py start --config v2/.local/private/candidate.env --run-dir v2/.local/candidates/PHONE-NEW
+# 等ready后：
+# .\v2\.venv\Scripts\python.exe -B v2/scripts/android_device.py forward --run-dir v2/.local/candidates/PHONE-NEW
+# 只转发API/IdP，不暴露PG；只复制重新序列化的公开CA，不复制server.key、口令文件或数据库。
+# 手机Download/EyeGuide-运行ID前8位中有api-ca.crt和idp-ca.crt。
+# 用户本人在系统“安装CA证书/从存储安装”中选择这两个文件，设备PIN仅本人输入，不发送聊天。
+# 不忽略证书错误，不加trust-all，不改release信任。无法信任本地CA时需正式可信TLS入口。
+# App填写输出的api_base/issuer，保持https://localhost原样；外部浏览器登录合成用户。
+# 合成口令仅在本机私有synthetic-user.json，用户只在IdP浏览器页面输入，勿复制到公共手机存储/日志。
+# 首轮用户手动允许相机，前台开始/结果/语音/停止；导航先手选公开起终点，不采个人位置作样本。
+# TTS实际声音/权限、浏览器CA/回调、相机负载/500ms及后台行为必须真机确认，APK构建不替代。
+#
+# 结束联调：
+# .\v2\.venv-service\Scripts\python.exe -B v2/scripts/candidate.py stop --run-dir v2/.local/candidates/PHONE-NEW
+# 拔USB后reverse失效，重连用forward重新建立。测试证书仅联调使用，由用户自行管理信任。
+# Key、用户认证密钥、证书私钥、APK、SDK/JDK二进制、设备数据、测试日志全部禁止入Git。

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import ssl
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 import zipfile
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -32,9 +32,10 @@ class ReleaseRedirect(HTTPRedirectHandler):
         return super().redirect_request(request, fp, code, message, headers, newurl)
 
 
-def prepare(name):
+def prepare(name, *, directory=None):
     spec = PACKAGES[name]
-    root = PROJECT/".local/oidc-tools"/(name+"-"+spec["version"].replace("+", "_"))
+    root = (directory or PROJECT/".local/oidc-tools"/(name+"-"+spec["version"].replace("+", "_"))).resolve()
+    if not root.is_relative_to((PROJECT/".local").resolve()): raise ValueError("工具只能准备到项目.local目录")
     root.mkdir(parents=True, exist_ok=True)
     opener = build_opener(ProxyHandler({}), HTTPSHandler(context=ssl.create_default_context()), ReleaseRedirect())
     with opener.open(spec["evidence"], timeout=30) as response:
@@ -43,14 +44,26 @@ def prepare(name):
     archive = root/"release.zip"
     if not archive.exists():
         temporary = root/"release.partial"
-        with opener.open(spec["url"], timeout=30) as response, temporary.open("xb") as output:
-            size, last = 0, 0
-            while data := response.read(1024*1024):
-                size += len(data)
-                if size > spec["size"]: raise ValueError("release larger than pinned size")
-                output.write(data)
-                if size-last >= 50*1048576:
-                    print(json.dumps({"event": "download", "package": name, "mib": size//1048576}), flush=True); last = size
+        size = temporary.stat().st_size if temporary.exists() else 0
+        if size > spec["size"]: raise ValueError("partial release exceeds pinned size")
+        # 官方GitHub资产支持Range；保留已下载前缀，每批最多4个8MiB块，不跳过整包校验。
+        chunk_size = 8*1048576
+        def fetch(bounds):
+            first, last = bounds
+            request = Request(spec["url"], headers={"Range": f"bytes={first}-{last}"})
+            with opener.open(request, timeout=45) as response:
+                if response.status != 206 or response.headers.get("Content-Range") != f"bytes {first}-{last}/{spec['size']}":
+                    raise ValueError("release server did not honor bounded Range")
+                result = response.read(last-first+2)
+            if len(result) != last-first+1: raise ValueError("incomplete release range")
+            return result
+        with temporary.open("ab") as output, ThreadPoolExecutor(max_workers=4) as workers:
+            while size < spec["size"]:
+                blocks = [(offset, min(offset+chunk_size, spec["size"])-1)
+                          for offset in range(size, min(size+4*chunk_size, spec["size"]), chunk_size)]
+                for data in workers.map(fetch, blocks):
+                    output.write(data); output.flush(); size += len(data)
+                    print(json.dumps({"event": "download", "package": name, "mib": size//1048576}), flush=True)
         temporary.rename(archive)
     digest = hashlib.sha256()
     with archive.open("rb") as stream:

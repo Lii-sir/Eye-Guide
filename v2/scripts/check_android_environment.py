@@ -7,6 +7,7 @@ SDK 具备后按输出命令构建；安装 CA/USB 调试授权仍由用户在�
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -46,8 +47,16 @@ def main():
         if result is None or result.returncode:
             raise OSError("java unavailable")
         report["java_version"] = (result.stderr or result.stdout).splitlines()[0]
+        found = re.search(r'version "(\d+)', report["java_version"])
+        report["java_major"] = int(found[1]) if found else None
+        if report["java_major"] not in (17, 21):
+            blocked.append("当前工程验收使用完整JDK17/21；不要把身份服务的JDK25用于此Gradle构建")
     except (OSError, subprocess.TimeoutExpired):
         blocked.append("提供可运行的 JDK 路径（推荐17），或设置本终端 JAVA_HOME")
+    executable_suffix = ".exe" if os.name == "nt" else ""
+    jdk_tools = {name: bool(java and Path(java).with_name(name+executable_suffix).is_file()) for name in ("javac", "jlink")}
+    report["jdk_tools"] = jdk_tools
+    if not all(jdk_tools.values()): blocked.append("构建需要完整JDK17/21（含javac和jlink），不能仅提供Java运行时")
     required = {"platform_35": "platforms/android-35/android.jar",
                 "build_tools_34": "build-tools/34.0.0/" + ("aapt2.exe" if os.name == "nt" else "aapt2"),
                 "adb": "platform-tools/" + ("adb.exe" if os.name == "nt" else "adb")}
@@ -58,16 +67,9 @@ def main():
     caches = ANDROID / ".gradle-local"
     report["gradle_distribution_cached"] = any((caches / "wrapper/dists/gradle-8.9-bin").glob("*/gradle-8.9/bin/gradle*"))
     report["agp_cached"] = (caches / "caches/modules-2/files-2.1/com.android.tools.build/gradle/8.7.3").is_dir()
-    report["devices"] = "unknown"
-    adb = str(sdk / required["adb"]) if tools["adb"] else shutil.which("adb")
-    if adb:
-        try:
-            # 可能启动本机 adb 服务；只盘点设备，不安装、授权或修改设备配置。
-            result = subprocess.run([adb, "devices"], capture_output=True, text=True, timeout=10)
-            report["devices"] = {state: sum(line.endswith("\t" + state) for line in result.stdout.splitlines())
-                                 for state in ("device", "unauthorized", "offline")} if result.returncode == 0 else "adb_failed"
-        except (OSError, subprocess.TimeoutExpired):
-            report["devices"] = "adb_failed"
+    # 仅环境检查不启动默认5037服务或创建ADB密钥；设备盘点通过隔离入口显式执行。
+    report["devices"] = "not_probed"
+    report["device_check_command"] = "python -B v2/scripts/android_device.py status"
     report["blocked"] = blocked
     report["build_ready"] = not blocked
     report["build_command"] = ".\\gradlew.bat :app:testDebugUnitTest :app:assembleDebug --no-daemon --console=plain" if os.name == "nt" else "./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon --console=plain"
