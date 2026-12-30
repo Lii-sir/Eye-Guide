@@ -72,4 +72,10 @@
 # 新版App等待浏览器授权最多3分钟，到期取消并提示重试；主动取消清除AppAuth当前等待标识，
 # 携带旧state的迟到授权响应不能结束新请求。令牌及口令不会写入此诊断信息。
 # OidcSessionTest的超时/重试是受控核心测试，AppAuth/浏览器回调仍需实际APK验证。
+# 登录失败界面现在保留固定诊断码：DISCOVERY/CALLBACK/TOKEN分别表示发现/回调/令牌阶段，
+# 后缀两个数字为固定AppAuth的type/code；仅供维护者定位，不含SDK错误原文/口令/授权码。
+# 例如TOKEN_0_3表示令牌请求网络失败，TOKEN_0_9表示ID token校验失败；均须修正配置/网络，
+# 禁止通过跳过校验处理。BACKEND_TLS_FAILED表示正式API的TLS失败，须核对api-ca.crt；
+# BACKEND_HTTP_REJECTED/SCHEMA_INVALID/VERIFY_FAILED区分HTTP拒绝、协议不符或其他后端验证失败。
+# 必须核对手机安装的APK摘要；仅复制新版文件、Chrome成功返回或后端ready都不算正式登录成功。
 # Key、用户认证密钥、证书私钥、APK、SDK/JDK二进制、设备数据、测试日志全部禁止入Git。

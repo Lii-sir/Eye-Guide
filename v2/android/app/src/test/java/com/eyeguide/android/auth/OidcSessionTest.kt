@@ -44,6 +44,21 @@ class OidcSessionTest {
         } finally { session.release(); runCurrent() }
     }
 
+    @Test fun failedAuthorizationShowsOnlyBoundedDiagnosticCode() = runTest {
+        val provider = object : Provider() {
+            override suspend fun authorize(config: OidcLoginConfig): LoginTokens = throw OidcLoginFailure("TOKEN_0_9")
+        }
+        val session = OidcSession(provider, IdentityProbe { _, _ -> "unused" }, {}, {},
+            UnconfinedTestDispatcher(testScheduler), nowMs = { testScheduler.currentTime })
+        try {
+            session.signIn(config); runCurrent()
+            assertEquals("signed_out", session.state.value.status)
+            assertTrue(session.state.value.message.contains("TOKEN_0_9"))
+            assertNull(session.accessToken())
+            assertThrows(IllegalArgumentException::class.java) { OidcLoginFailure("https://private.invalid?token=secret") }
+        } finally { session.release(); runCurrent() }
+    }
+
     @Test fun verifiedLoginRefreshIsSingleFlightAndLogoutClearsAuthority() = runTest {
         val gate = CompletableDeferred<Unit>()
         val provider = object : Provider() {

@@ -1,6 +1,7 @@
 package com.eyeguide.android.auth
 
 import java.net.URI
+import java.io.IOException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
@@ -24,6 +25,11 @@ data class OidcLoginConfig(val issuer: String, val apiBase: String,
 /** 敏感值仅内存；拒绝data class自动toString暴露令牌。 */
 class LoginTokens(val accessToken: String, val refreshToken: String?, val validForMs: Long) {
     override fun toString() = "LoginTokens([REDACTED])"
+}
+
+/** 只携带固定诊断码；不把SDK/网络异常原文、URL或令牌显示到界面。 */
+class OidcLoginFailure(val diagnosticCode: String) : IOException("身份授权未完成") {
+    init { require(diagnosticCode.matches(Regex("[A-Z0-9_]{1,64}"))) }
 }
 
 interface OidcLoginProvider {
@@ -102,9 +108,11 @@ class OidcSession(
                 candidate?.let { discard(value, it) }
             } catch (error: CancellationException) {
                 candidate?.let { discard(value, it) }; throw error
-            } catch (_: Exception) {
+            } catch (error: Exception) {
                 if (token == generation && !released) {
-                    clear(); _state.value = LoginUiState(message = "登录未完成或授权无效，请重试")
+                    val code = (error as? OidcLoginFailure)?.diagnosticCode ?:
+                        if (candidate != null) "BACKEND_VERIFY_FAILED" else "AUTHORIZATION_FAILED"
+                    clear(); _state.value = LoginUiState(message = "登录未完成，请重试（$code）")
                 }
                 candidate?.let { discard(value, it) }
             }

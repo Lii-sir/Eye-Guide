@@ -100,7 +100,18 @@ class MainActivity : ComponentActivity() {
         )
         loginProvider = AppAuthLoginProvider(this) { loginLauncher.launch(it) }
         authentication = OidcSession(loginProvider, IdentityProbe { config, candidate ->
-            apiClient.verifyLoginToken(config.apiBase, candidate)
+            try { apiClient.verifyLoginToken(config.apiBase, candidate) }
+            catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                val tls = generateSequence<Throwable>(error) { it.cause }.take(8)
+                    .any { it is javax.net.ssl.SSLException }
+                val code = if (tls) "BACKEND_TLS_FAILED" else when (error) {
+                    is com.eyeguide.android.network.ApiFailure -> "BACKEND_HTTP_REJECTED"
+                    is kotlinx.serialization.SerializationException -> "BACKEND_SCHEMA_INVALID"
+                    else -> "BACKEND_VERIFY_FAILED"
+                }
+                throw OidcLoginFailure(code)
+            }
         }, onCredentialsLost = {
             stopAll(); showNavigation = false; controller.markSignedOut()
             accessToken = ""; tokenInput = ""; developerReady = false

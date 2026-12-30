@@ -23,6 +23,11 @@ class AppAuthLoginProvider(context: Context, private val launchBrowser: (Intent)
     private var expectedRedirect: Uri? = null
     private var cached: Pair<OidcLoginConfig, AuthorizationServiceConfiguration>? = null
 
+    private fun failure(stage: String, error: AuthorizationException?): OidcLoginFailure {
+        val code = if (error == null) "INVALID_RESPONSE" else "${error.type}_${error.code}"
+        return OidcLoginFailure("${stage}_$code")
+    }
+
     private fun secure(value: String) {
         val uri = URI(value)
         require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.rawUserInfo == null && uri.rawFragment == null)
@@ -34,7 +39,7 @@ class AppAuthLoginProvider(context: Context, private val launchBrowser: (Intent)
             AuthorizationServiceConfiguration.fetchFromIssuer(Uri.parse(config.issuer)) { value, error ->
                 if (continuation.isActive) {
                     if (value != null && error == null) continuation.resume(value)
-                    else continuation.resumeWithException(IOException("身份服务配置不可用"))
+                    else continuation.resumeWithException(failure("DISCOVERY", error))
                 }
             }
         }
@@ -73,7 +78,7 @@ class AppAuthLoginProvider(context: Context, private val launchBrowser: (Intent)
         pending = null
         if (intent != null && response != null && response.state == expectedState && response.request.redirectUri == expectedRedirect &&
             AuthorizationException.fromIntent(intent) == null) wait.complete(response)
-        else wait.completeExceptionally(IOException("浏览器授权未完成"))
+        else wait.completeExceptionally(failure("CALLBACK", intent?.let { AuthorizationException.fromIntent(it) }))
         expectedState = null; expectedRedirect = null
     }
 
@@ -95,7 +100,7 @@ class AppAuthLoginProvider(context: Context, private val launchBrowser: (Intent)
                         val remaining = value.accessTokenExpirationTime!!-System.currentTimeMillis()-
                             (SystemClock.elapsedRealtime()-started)-1_000
                         continuation.resume(LoginTokens(value.accessToken!!, value.refreshToken ?: previousRefresh, remaining))
-                    } else continuation.resumeWithException(IOException("身份令牌不可用"))
+                    } else continuation.resumeWithException(failure("TOKEN", error))
                 }
             }
         }
