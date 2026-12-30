@@ -65,8 +65,25 @@ def realm(client_redirect, logout_redirect, username, password):
 
 class Keycloak:
     def __init__(self, root, args, realm_file, *, database_settings=None):
+        self.configure(root, args, database_settings=database_settings)
+        self.execute(["import", "--file", str(realm_file)])
+
+    @classmethod
+    def reopen(cls, root, args, issuer, *, database_settings):
+        """恢复本机既有realm；保留CA/端口/数据库，不重新导入或新建用户。"""
+        address = urlsplit(issuer)
+        if address.scheme != "https" or address.hostname != "localhost" or not address.port:
+            raise ValueError("existing local issuer required")
+        instance = cls.__new__(cls)
+        instance.configure(root, args, database_settings=database_settings, https_port=address.port)
+        if instance.issuer != issuer:
+            instance.close()
+            raise ValueError("issuer mismatch")
+        return instance
+
+    def configure(self, root, args, *, database_settings=None, https_port=None):
         self.root = root
-        self.port = port(); self.base = "https://localhost:"+str(self.port)
+        self.port = https_port or port(); self.base = "https://localhost:"+str(self.port)
         self.issuer = self.base+"/realms/eyeguide-test"
         from run_fake_demo import prepare_tls
         self.ca, cert, key = prepare_tls(root)
@@ -79,7 +96,7 @@ class Keycloak:
             "-Dkc.home.dir="+str(home), "-Djboss.server.config.dir="+str(home/"conf"),
             "-Dkeycloak.theme.dir="+str(home/"themes"), "-cp", str(home/"lib/quarkus-run.jar"),
             "io.quarkus.bootstrap.runner.QuarkusEntryPoint"]
-        (root/"database").mkdir()
+        (root/"database").mkdir(exist_ok=True)
         self.environment = {k: v for k, v in os.environ.items() if not k.startswith(("KC_", "JAVA_", "JDK_", "_JAVA"))}
         self.environment.update(KC_DB="dev-file", KC_DB_URL="jdbc:h2:file:"+(root/"database/identity").as_posix()+";DB_CLOSE_ON_EXIT=FALSE;NON_KEYWORDS=VALUE",
             KC_DB_USERNAME="eg_identity", KC_DB_PASSWORD=secrets.token_urlsafe(32), KC_CACHE="local",
@@ -91,7 +108,6 @@ class Keycloak:
             self.environment.update(database_settings)
         self.process = None
         self.log = (root/"keycloak.log").open("ab")
-        self.execute(["import", "--file", str(realm_file)])
 
     def execute(self, arguments):
         for attempt in range(2):

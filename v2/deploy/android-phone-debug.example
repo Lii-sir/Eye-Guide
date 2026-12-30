@@ -55,4 +55,14 @@
 # 结束联调：
 # .\v2\.venv-service\Scripts\python.exe -B v2/scripts/candidate.py stop --run-dir v2/.local/candidates/PHONE-NEW
 # 拔USB后reverse失效，重连用forward重新建立。测试证书仅联调使用，由用户自行管理信任。
+# Windows电脑/原进程意外退出后，不要start到新目录导致手机CA和地址失效：
+# .\v2\.venv-service\Scripts\python.exe -B v2/scripts/resume_candidate.py --run-dir v2/.local/candidates/PHONE-NEW
+# 仅恢复既有本机真实/禁用地图候选：检查旧CA未过期、配置及回环地址一致、端口空闲，
+# 复用原PG/realm/账户/CA/端口，无迁移、用户重新导入或证书重签；真实模型仅新进程加载一次。
+# 独占锁防止重复恢复，已占用端口拒绝接管；使用candidate.py stop关闭自己启动的进程。
+# 如PG原本就在运行，退出时保留该PG；不擅自停止其他进程。已有stop.request则拒绝恢复。
+# 证书已过期/资产不完整时停止并要求人工处理，不自动重签或放宽TLS。
+# App安装不等于CA生效；若日志提示Trust anchor，在手机“安装CA证书”而非WLAN/VPN中核对两份证书。
+# 两份CA的主题显示可能相同，需分别选择api-ca.crt/idp-ca.crt；PIN及vivo身份验证仅由本人操作。
+# 覆盖安装也可能触发vivo验证；失败不算新APK已装，改用Download目录同一APK正常确认安装。
 # Key、用户认证密钥、证书私钥、APK、SDK/JDK二进制、设备数据、测试日志全部禁止入Git。
