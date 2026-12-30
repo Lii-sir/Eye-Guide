@@ -1,13 +1,7 @@
 package com.eyeguide.android.ui
 
 import androidx.camera.core.Preview
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +11,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -31,12 +24,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -46,11 +38,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -58,6 +50,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.eyeguide.android.session.AssistLifecycle
 import com.eyeguide.android.session.AssistUiState
@@ -66,25 +59,23 @@ import com.eyeguide.android.ui.components.BannerNotice
 import com.eyeguide.android.ui.components.BottomActionBarContainer
 import com.eyeguide.android.ui.components.BrandHeroCard
 import com.eyeguide.android.ui.components.CameraPreviewCard
-import com.eyeguide.android.ui.components.CapabilityChip
 import com.eyeguide.android.ui.components.CollapsibleCard
 import com.eyeguide.android.ui.components.DirectionalRadarPanel
 import com.eyeguide.android.ui.components.EyeGuideCard
 import com.eyeguide.android.ui.components.EyeGuideIcons
 import com.eyeguide.android.ui.components.EyeGuideLogoMark
-import com.eyeguide.android.ui.components.MetricTile
 import com.eyeguide.android.ui.components.RadarPulseBadge
 import com.eyeguide.android.ui.components.StatusPill
 import com.eyeguide.android.ui.components.StatusTone
-import com.eyeguide.android.ui.components.toneContainer
 import com.eyeguide.android.ui.components.toneForeground
-import com.eyeguide.android.ui.components.toneOnContainer
 import com.eyeguide.android.ui.theme.EyeGuideTheme
 
+/**
+ * 未登录引导页：无底部标签栏，居中聚焦品牌定位与 OIDC 登录入口。
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun EyeGuideScreen(
-    state: AssistUiState,
+fun OnboardingScreen(
     serverUrl: String,
     accessToken: String,
     configApplied: Boolean,
@@ -92,30 +83,118 @@ fun EyeGuideScreen(
     onServerUrlChange: (String) -> Unit,
     onAccessTokenChange: (String) -> Unit,
     onSaveConfig: () -> Unit,
+    showDevelopmentCredentials: Boolean,
+    authenticationContent: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var devExpanded by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(configError) {
+        if (configError != null) devExpanded = true
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .imePadding()
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        BrandHeroCard(
+            title = "EyeGuide",
+            subtitle = "面向视障出行的实时感知与步行引导",
+        ) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                HeroFeatureTag(icon = EyeGuideIcons.Shield, label = "障碍物感知")
+                HeroFeatureTag(icon = EyeGuideIcons.BlindRoad, label = "盲道识别")
+                HeroFeatureTag(icon = EyeGuideIcons.Navigation, label = "逐步语音导航")
+            }
+        }
+
+        authenticationContent()
+
+        if (showDevelopmentCredentials) {
+            CollapsibleCard(
+                title = "开发联调凭据",
+                subtitle = if (configApplied) "已应用联调令牌" else "可选：填入 HTTPS 地址与令牌快速调试",
+                badgeLabel = "DEBUG",
+                badgeTone = StatusTone.CAUTION,
+                expanded = devExpanded,
+                onToggle = { devExpanded = !devExpanded },
+            ) {
+                OutlinedTextField(
+                    value = serverUrl,
+                    onValueChange = onServerUrlChange,
+                    label = { Text("HTTPS 后端地址") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = accessToken,
+                    onValueChange = onAccessTokenChange,
+                    label = { Text("访问令牌（开发联调）") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                configError?.let { error ->
+                    BannerNotice(
+                        text = error,
+                        tone = StatusTone.DANGER,
+                        icon = EyeGuideIcons.Warning,
+                        politeLiveRegion = true,
+                    )
+                }
+                OutlinedButton(
+                    onClick = onSaveConfig,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp),
+                ) {
+                    Text(
+                        text = if (configApplied) "配置已应用" else "应用配置并就绪",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 一屏零滚动的「避障」主驾驶舱（对标 Google Lookout / Seeing AI）：
+ * - 顶部精简栏：Logo + 连接状态 + 实时画面开关
+ * - 中央 weight(1f) 主视区：运行且开启预览时为取景框+浮动方位 HUD；其余状态为居中雷达主卡
+ * - 底部拇指区：大尺寸开始 / 静音 + 停止按钮
+ */
+@Composable
+fun EyeGuideScreen(
+    state: AssistUiState,
+    configApplied: Boolean,
+    showCameraPreview: Boolean,
+    onToggleCameraPreview: () -> Unit,
     onStartClick: () -> Unit,
     onStopClick: () -> Unit,
     onToggleMute: () -> Unit,
-    onOpenNavigation: () -> Unit = {},
     navigationMessage: String? = null,
     isMuted: Boolean = state.isMuted,
-    showDevelopmentCredentials: Boolean = false,
     onAttachPreviewSurface: (Preview.SurfaceProvider?) -> Unit = {},
-    authenticationContent: @Composable () -> Unit = {},
+    modifier: Modifier = Modifier,
 ) {
     val haptics = LocalHapticFeedback.current
     val isActive = state.lifecycle == AssistLifecycle.STARTING || state.lifecycle == AssistLifecycle.RUNNING
     val isRunning = state.lifecycle == AssistLifecycle.RUNNING
     val connTone = connectionTone(state.cloudConnection)
     val hazardTone = hazardTone(state.lastHazardLevel, isActive)
-
-    var showCameraPreview by rememberSaveable { mutableStateOf(true) }
-    var diagnosticsExpanded by rememberSaveable { mutableStateOf(false) }
-    var devExpanded by rememberSaveable { mutableStateOf(false) }
-
-    // 有配置错误时自动展开调试卡片，避免错误被折叠隐藏。
-    LaunchedEffect(configError) {
-        if (configError != null) devExpanded = true
-    }
 
     // 风险升级到高/紧急时触发触觉震动提醒（符合盲人/低视力多模态交互规范）。
     LaunchedEffect(state.lastHazardLevel, state.framesReceivedResults, isRunning) {
@@ -124,161 +203,58 @@ fun EyeGuideScreen(
         }
     }
 
-    // 主操作固定在底部拇指热区，内容可滚动；大字体和键盘不会遮挡停止按钮。
-    Scaffold(
-        modifier = Modifier.imePadding(),
-        containerColor = MaterialTheme.colorScheme.background,
-        bottomBar = if (configApplied || isActive) {
-            {
-                BottomActionBarContainer {
-                    if (!isActive) {
-                        Button(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onStartClick()
-                            },
-                            enabled = configApplied && state.lifecycle != AssistLifecycle.SIGNED_OUT,
-                            shape = MaterialTheme.shapes.medium,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 66.dp),
-                        ) {
-                            Icon(
-                                imageVector = EyeGuideIcons.Play,
-                                contentDescription = null,
-                                modifier = Modifier.size(22.dp),
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Text("开始避障辅助", style = MaterialTheme.typography.titleLarge)
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onToggleMute()
-                                },
-                                shape = MaterialTheme.shapes.medium,
-                                border = BorderStroke(
-                                    width = if (isMuted) 2.dp else 1.2.dp,
-                                    color = if (isMuted) EyeGuideTheme.colors.caution else MaterialTheme.colorScheme.outline,
-                                ),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = if (isMuted) EyeGuideTheme.colors.cautionContainer else MaterialTheme.colorScheme.surface,
-                                    contentColor = if (isMuted) EyeGuideTheme.colors.onCautionContainer else MaterialTheme.colorScheme.onSurface,
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 66.dp)
-                                    .semantics {
-                                        stateDescription = if (isMuted) "已静音" else "声音已开启"
-                                    },
-                            ) {
-                                Icon(
-                                    imageVector = if (isMuted) EyeGuideIcons.VolumeOff else EyeGuideIcons.VolumeOn,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = if (isMuted) "取消静音" else "静音",
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
-                            }
-                            Button(
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onStopClick()
-                                },
-                                shape = MaterialTheme.shapes.medium,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.error,
-                                    contentColor = MaterialTheme.colorScheme.onError,
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 66.dp),
-                            ) {
-                                Icon(
-                                    imageVector = EyeGuideIcons.Stop,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text("停止辅助", style = MaterialTheme.typography.titleMedium)
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            {}
-        },
-    ) { innerPadding ->
-        Column(
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
+    ) {
+        // 1. 顶部精简头栏
+        Row(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .statusBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (!configApplied && !isActive) {
-                // === 未登录引导态：聚焦品牌价值与登录入口，不堆砌无效的 0/0/0 监控卡片 ===
-                BrandHeroCard(
-                    title = "EyeGuide",
-                    subtitle = "面向视障出行的实时感知与步行引导",
-                ) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        HeroFeatureTag(icon = EyeGuideIcons.Shield, label = "障碍物感知")
-                        HeroFeatureTag(icon = EyeGuideIcons.BlindRoad, label = "盲道识别")
-                        HeroFeatureTag(icon = EyeGuideIcons.Navigation, label = "逐步语音导航")
-                    }
-                }
-
-                authenticationContent()
-
-                if (showDevelopmentCredentials) {
-                    DevelopmentCredentialsCard(
-                        expanded = devExpanded,
-                        onToggle = { devExpanded = !devExpanded },
-                        serverUrl = serverUrl,
-                        accessToken = accessToken,
-                        configApplied = configApplied,
-                        configError = configError,
-                        onServerUrlChange = onServerUrlChange,
-                        onAccessTokenChange = onAccessTokenChange,
-                        onSaveConfig = onSaveConfig,
-                    )
-                }
-
-                Spacer(Modifier.height(8.dp))
-                return@Column
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                EyeGuideLogoMark(size = 36.dp)
+                Text(
+                    text = "EyeGuide",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    modifier = Modifier.semantics { heading() },
+                )
             }
 
-            // === 已登录 / 守护态驾驶舱 ===
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    EyeGuideLogoMark(size = 38.dp)
-                    Text(
-                        text = "EyeGuide",
-                        style = MaterialTheme.typography.headlineSmall,
-                        modifier = Modifier.semantics { heading() },
-                    )
+                if (isRunning) {
+                    IconButton(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleCameraPreview()
+                        },
+                        modifier = Modifier
+                            .size(40.dp)
+                            .semantics {
+                                contentDescription = if (showCameraPreview) "隐藏实时画面，切换为纯雷达模式" else "显示实时摄像头画面"
+                            },
+                    ) {
+                        Icon(
+                            imageVector = EyeGuideIcons.Camera,
+                            contentDescription = null,
+                            tint = if (showCameraPreview) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
                 }
                 StatusPill(
                     label = connectionLabel(state.cloudConnection),
@@ -288,299 +264,278 @@ fun EyeGuideScreen(
                         state.cloudConnection == CloudConnectionState.RECONNECTING,
                 )
             }
+        }
 
-            // 核心实时避障态势卡（带动态雷达光环 + 左/中/右方位态势）
-            val heroBorder = if (isActive) {
-                toneForeground(hazardTone).copy(alpha = 0.55f)
-            } else {
-                EyeGuideTheme.colors.cardBorder
+        // 2. 零滚动主视区（weight(1f) 自适应撑满剩余高度）
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            navigationMessage?.let {
+                BannerNotice(
+                    text = it,
+                    tone = StatusTone.CAUTION,
+                    icon = EyeGuideIcons.Warning,
+                    politeLiveRegion = true,
+                )
             }
-            EyeGuideCard(borderColor = heroBorder) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+
+            if (isRunning && showCameraPreview) {
+                // === 全屏沉浸式取景器 + 浮动风险与方向雷达 HUD ===
+                CameraPreviewCard(
+                    detections = state.lastDetections,
+                    onAttachSurface = onAttachPreviewSurface,
+                    modifier = Modifier.weight(1f),
                 ) {
-                    RadarPulseBadge(
-                        tone = if (isActive) hazardTone else lifecycleTone(state.lifecycle),
-                        active = isActive,
-                        icon = when {
-                            state.lifecycle == AssistLifecycle.ERROR -> EyeGuideIcons.Warning
-                            hazardTone == StatusTone.DANGER -> EyeGuideIcons.Warning
-                            isRunning -> EyeGuideIcons.Shield
-                            else -> EyeGuideIcons.Camera
-                        },
-                        size = 62.dp,
-                    )
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    // 顶部浮动状态条
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter)
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.Black.copy(alpha = 0.62f),
                         ) {
-                            Text(
-                                text = if (isRunning) hazardLabel(state.lastHazardLevel) else lifecycleLabel(state.lifecycle),
-                                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                                color = if (isRunning) toneOnContainer(hazardTone).let {
-                                    if (hazardTone == StatusTone.DANGER) EyeGuideTheme.colors.danger else MaterialTheme.colorScheme.onSurface
-                                } else MaterialTheme.colorScheme.onSurface,
-                            )
-                            if (isRunning) {
-                                StatusPill(
-                                    label = "守护中",
-                                    tone = StatusTone.SAFE,
-                                    pulsing = true,
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (hazardTone == StatusTone.DANGER) EyeGuideIcons.Warning else EyeGuideIcons.Shield,
+                                    contentDescription = null,
+                                    tint = if (hazardTone == StatusTone.DANGER) Color(0xFFF87171)
+                                    else if (hazardTone == StatusTone.CAUTION) Color(0xFFFBBF24)
+                                    else Color(0xFF34D399),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = hazardLabel(state.lastHazardLevel),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color.White,
+                                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                                 )
                             }
                         }
-                        // 仅稳定状态/错误主动播报，逐帧计数不进入 liveRegion。
-                        Text(
-                            text = state.lastStatusText,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                        )
+
+                        if (state.capabilities?.backend == "fake") {
+                            StatusPill(label = "Fake 模拟", tone = StatusTone.CAUTION)
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color.Black.copy(alpha = 0.56f),
+                            ) {
+                                Text(
+                                    text = "${state.lastDetections.size} 目标",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
                     }
-                }
 
-                // 方向态势雷达 + 盲道指示
-                DirectionalRadarPanel(
-                    detections = state.lastDetections,
-                    blindRoad = state.lastBlindRoad,
-                    isActive = isRunning,
-                )
-
-                // Fake 联调显著警示
-                if (state.capabilities?.backend == "fake") {
-                    BannerNotice(
-                        title = "Fake 联调模式",
-                        text = "当前识别与语音均为模拟结果，不可用于真实出行。",
-                        tone = StatusTone.CAUTION,
-                        icon = EyeGuideIcons.Warning,
+                    // 底部浮动方向雷达与盲道指示
+                    DirectionalRadarPanel(
+                        detections = state.lastDetections,
+                        blindRoad = state.lastBlindRoad,
+                        isActive = true,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(12.dp),
                     )
                 }
 
-                // 异常错误提示
                 state.lastErrorMessage?.let { error ->
                     BannerNotice(
-                        title = "状态异常",
                         text = error,
                         tone = StatusTone.DANGER,
                         icon = EyeGuideIcons.Warning,
                         politeLiveRegion = true,
                     )
                 }
-            }
-
-            // 实时摄像头取景预览（仅运行中提供，可一键关闭以省电或纯听觉使用）
-            AnimatedVisibility(
-                visible = isRunning,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut(),
-            ) {
-                EyeGuideCard {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+            } else {
+                // === 纯雷达 / 就绪大字号主卡（一屏居中，零干扰，低视力与纯听觉首选） ===
+                val heroBorder = if (isActive) {
+                    toneForeground(hazardTone).copy(alpha = 0.55f)
+                } else {
+                    EyeGuideTheme.colors.cardBorder
+                }
+                EyeGuideCard(
+                    modifier = Modifier.weight(1f),
+                    borderColor = heroBorder,
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
+                        // 顶部状态胶囊
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(
-                                imageVector = EyeGuideIcons.Camera,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp),
+                            StatusPill(
+                                label = lifecycleLabel(state.lifecycle),
+                                tone = lifecycleTone(state.lifecycle),
+                                pulsing = isRunning,
+                            )
+                            if (state.capabilities?.backend == "fake") {
+                                StatusPill(label = "Fake 模拟结果", tone = StatusTone.CAUTION)
+                            }
+                        }
+
+                        // 中央超大雷达视觉焦点
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                        ) {
+                            RadarPulseBadge(
+                                tone = if (isActive) hazardTone else lifecycleTone(state.lifecycle),
+                                active = isActive,
+                                icon = when {
+                                    state.lifecycle == AssistLifecycle.ERROR -> EyeGuideIcons.Warning
+                                    hazardTone == StatusTone.DANGER -> EyeGuideIcons.Warning
+                                    isRunning -> EyeGuideIcons.Shield
+                                    else -> EyeGuideIcons.Camera
+                                },
+                                size = 96.dp,
                             )
                             Text(
-                                text = "摄像头实时画面",
-                                style = MaterialTheme.typography.titleMedium,
-                                modifier = Modifier.semantics { heading() },
+                                text = if (isRunning) hazardLabel(state.lastHazardLevel) else lifecycleHeadline(state.lifecycle),
+                                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                                color = if (isRunning && hazardTone == StatusTone.DANGER) {
+                                    EyeGuideTheme.colors.danger
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                text = state.lastStatusText,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                             )
                         }
-                        Switch(
-                            checked = showCameraPreview,
-                            onCheckedChange = { showCameraPreview = it },
-                            modifier = Modifier.semantics {
-                                stateDescription = if (showCameraPreview) "画面预览已开启" else "画面预览已关闭"
-                            },
-                        )
-                    }
-                    AnimatedVisibility(visible = showCameraPreview) {
-                        CameraPreviewCard(
-                            detections = state.lastDetections,
-                            onAttachSurface = onAttachPreviewSurface,
-                        )
-                    }
-                    if (!showCameraPreview) {
-                        Text(
-                            text = "已隐藏预览画面，后台实时分析仍在前台持续运行。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
 
-            // 步行路线导航快捷入口卡（原生列表入口设计，点击热区 >= 72dp）
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(MaterialTheme.shapes.large)
-                    .clickable(enabled = configApplied) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onOpenNavigation()
-                    },
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, EyeGuideTheme.colors.cardBorder),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.size(48.dp),
+                        // 底部方向雷达与错误提示
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = EyeGuideIcons.Navigation,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(24.dp),
+                            DirectionalRadarPanel(
+                                detections = state.lastDetections,
+                                blindRoad = state.lastBlindRoad,
+                                isActive = isRunning,
+                            )
+                            state.lastErrorMessage?.let { error ->
+                                BannerNotice(
+                                    text = error,
+                                    tone = StatusTone.DANGER,
+                                    icon = EyeGuideIcons.Warning,
+                                    politeLiveRegion = true,
                                 )
                             }
                         }
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = "步行路线导航",
-                                style = MaterialTheme.typography.titleLarge,
-                                modifier = Modifier.semantics { heading() },
-                            )
-                            Text(
-                                text = "地点检索 · 逐步语音指引 · 手动/定位推进",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Icon(
-                            imageVector = EyeGuideIcons.ChevronRight,
-                            contentDescription = "进入路线导航",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                    navigationMessage?.let {
-                        BannerNotice(
-                            text = it,
-                            tone = StatusTone.CAUTION,
-                            icon = EyeGuideIcons.Warning,
-                            politeLiveRegion = true,
-                        )
                     }
                 }
             }
+        }
 
-            // 渐进式披露：运行详情与诊断面板（默认折叠，让主屏保持冷静清晰）
-            CollapsibleCard(
-                title = "运行详情与诊断",
-                subtitle = if (isRunning) {
-                    "已收 ${state.framesReceivedResults} 帧 · 过期 ${state.framesExpiredDropped} 帧" +
-                        (state.lastProcessingMs?.let { " · ${it.toInt()}ms" } ?: "")
-                } else {
-                    "查看模型能力、传输统计与融合提示"
-                },
-                icon = EyeGuideIcons.Sliders,
-                expanded = diagnosticsExpanded,
-                onToggle = { diagnosticsExpanded = !diagnosticsExpanded },
-            ) {
-                state.riskSummary?.let { summary ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = toneContainer(hazardTone),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = "融合提示：$summary",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = toneOnContainer(hazardTone),
-                            modifier = Modifier.padding(12.dp),
-                        )
-                    }
+        // 3. 固定拇指区主操作行（紧贴底部三标签栏上方）
+        BottomActionBarContainer(includeNavBarPadding = false) {
+            if (!isActive) {
+                Button(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onStartClick()
+                    },
+                    enabled = configApplied && state.lifecycle != AssistLifecycle.SIGNED_OUT,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 60.dp),
+                ) {
+                    Icon(
+                        imageVector = EyeGuideIcons.Play,
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text("开始避障辅助", style = MaterialTheme.typography.titleLarge)
                 }
-
-                state.capabilities?.let { caps ->
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        CapabilityChip(name = "障碍物", available = caps.obstacles)
-                        CapabilityChip(name = "距离估计", available = caps.depth)
-                        CapabilityChip(name = "盲道分割", available = caps.blindRoad)
-                    }
-                }
-
+            } else {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    MetricTile(
-                        label = "已上传",
-                        value = state.framesSent.toString(),
-                        modifier = Modifier.weight(1f),
-                    )
-                    MetricTile(
-                        label = "已收结果",
-                        value = state.framesReceivedResults.toString(),
-                        modifier = Modifier.weight(1f),
-                    )
-                    MetricTile(
-                        label = "过期丢弃",
-                        value = state.framesExpiredDropped.toString(),
-                        modifier = Modifier.weight(1f),
-                    )
-                    MetricTile(
-                        label = "耗时ms",
-                        value = state.lastProcessingMs?.toInt()?.toString() ?: "—",
-                        modifier = Modifier.weight(1f),
-                    )
+                    OutlinedButton(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleMute()
+                        },
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(
+                            width = if (isMuted) 2.dp else 1.2.dp,
+                            color = if (isMuted) EyeGuideTheme.colors.caution else MaterialTheme.colorScheme.outline,
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (isMuted) EyeGuideTheme.colors.cautionContainer else MaterialTheme.colorScheme.surface,
+                            contentColor = if (isMuted) EyeGuideTheme.colors.onCautionContainer else MaterialTheme.colorScheme.onSurface,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 60.dp)
+                            .semantics {
+                                stateDescription = if (isMuted) "已静音" else "声音已开启"
+                            },
+                    ) {
+                        Icon(
+                            imageVector = if (isMuted) EyeGuideIcons.VolumeOff else EyeGuideIcons.VolumeOn,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (isMuted) "取消静音" else "静音",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onStopClick()
+                        },
+                        shape = MaterialTheme.shapes.medium,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 60.dp),
+                    ) {
+                        Icon(
+                            imageVector = EyeGuideIcons.Stop,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("停止辅助", style = MaterialTheme.typography.titleMedium)
+                    }
                 }
             }
-
-            // 账户信息卡（已登录状态非常紧凑）
-            authenticationContent()
-
-            // DEBUG 调试凭据（默认折叠）
-            if (!isActive && showDevelopmentCredentials) {
-                DevelopmentCredentialsCard(
-                    expanded = devExpanded,
-                    onToggle = { devExpanded = !devExpanded },
-                    serverUrl = serverUrl,
-                    accessToken = accessToken,
-                    configApplied = configApplied,
-                    configError = configError,
-                    onServerUrlChange = onServerUrlChange,
-                    onAccessTokenChange = onAccessTokenChange,
-                    onSaveConfig = onSaveConfig,
-                )
-            }
-
-            Spacer(Modifier.height(4.dp))
         }
     }
 }
@@ -614,74 +569,21 @@ private fun HeroFeatureTag(
     }
 }
 
-@Composable
-private fun DevelopmentCredentialsCard(
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    serverUrl: String,
-    accessToken: String,
-    configApplied: Boolean,
-    configError: String?,
-    onServerUrlChange: (String) -> Unit,
-    onAccessTokenChange: (String) -> Unit,
-    onSaveConfig: () -> Unit,
-) {
-    CollapsibleCard(
-        title = "开发联调凭据",
-        subtitle = if (configApplied) "已应用联调令牌" else "可选：填入 HTTPS 地址与令牌快速调试",
-        badgeLabel = "DEBUG",
-        badgeTone = StatusTone.CAUTION,
-        expanded = expanded,
-        onToggle = onToggle,
-    ) {
-        OutlinedTextField(
-            value = serverUrl,
-            onValueChange = onServerUrlChange,
-            label = { Text("HTTPS 后端地址") },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-            value = accessToken,
-            onValueChange = onAccessTokenChange,
-            label = { Text("访问令牌（开发联调）") },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        configError?.let { error ->
-            BannerNotice(
-                text = error,
-                tone = StatusTone.DANGER,
-                icon = EyeGuideIcons.Warning,
-                politeLiveRegion = true,
-            )
-        }
-        OutlinedButton(
-            onClick = onSaveConfig,
-            shape = MaterialTheme.shapes.medium,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 52.dp),
-        ) {
-            Text(
-                text = if (configApplied) "配置已应用" else "应用配置并就绪",
-                style = MaterialTheme.typography.labelLarge,
-            )
-        }
-    }
-}
-
 private fun lifecycleLabel(lifecycle: AssistLifecycle) = when (lifecycle) {
     AssistLifecycle.SIGNED_OUT -> "未登录"
     AssistLifecycle.READY -> "已就绪"
-    AssistLifecycle.STARTING -> "正在连接"
+    AssistLifecycle.STARTING -> "连接中"
     AssistLifecycle.RUNNING -> "守护中"
     AssistLifecycle.STOPPED -> "已停止"
+    AssistLifecycle.ERROR -> "异常"
+}
+
+private fun lifecycleHeadline(lifecycle: AssistLifecycle) = when (lifecycle) {
+    AssistLifecycle.SIGNED_OUT -> "请先登录"
+    AssistLifecycle.READY -> "准备就绪"
+    AssistLifecycle.STARTING -> "正在连接服务"
+    AssistLifecycle.RUNNING -> "守护中"
+    AssistLifecycle.STOPPED -> "辅助已停止"
     AssistLifecycle.ERROR -> "需要处理"
 }
 

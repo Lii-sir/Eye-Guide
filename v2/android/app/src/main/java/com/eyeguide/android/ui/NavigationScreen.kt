@@ -95,6 +95,7 @@ fun NavigationScreen(
     onStartAssist: () -> Unit,
     onMute: () -> Unit,
     onAutomatic: (Boolean) -> Unit,
+    embeddedInTabs: Boolean = false,
 ) {
     val haptics = LocalHapticFeedback.current
     var showAutomaticConsent by remember { mutableStateOf(false) }
@@ -139,40 +140,41 @@ fun NavigationScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                            .padding(horizontal = if (embeddedInTabs) 18.dp else 8.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        IconButton(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onBack()
-                            },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .semantics {
-                                    contentDescription = if (state.active || state.preview) "结束导航并返回辅助" else "返回辅助"
+                        if (!embeddedInTabs) {
+                            IconButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onBack()
                                 },
-                        ) {
-                            Icon(
-                                imageVector = EyeGuideIcons.ArrowBack,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(22.dp),
-                            )
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .semantics {
+                                        contentDescription = if (state.active || state.preview) "结束导航并返回辅助" else "返回辅助"
+                                    },
+                            ) {
+                                Icon(
+                                    imageVector = EyeGuideIcons.ArrowBack,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
                         }
                         Text(
                             text = "路线导航",
-                            style = MaterialTheme.typography.titleLarge,
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                             modifier = Modifier
                                 .weight(1f)
-                                .padding(horizontal = 4.dp)
+                                .padding(horizontal = if (embeddedInTabs) 0.dp else 4.dp)
                                 .semantics { heading() },
                         )
                         StatusPill(
                             label = if (assistRunning) "避障守护中" else "避障未开启",
                             tone = if (assistRunning) StatusTone.SAFE else StatusTone.NEUTRAL,
                             pulsing = assistRunning,
-                            modifier = Modifier.padding(end = 8.dp),
                         )
                     }
                     HorizontalDivider(color = EyeGuideTheme.colors.subtleDivider)
@@ -181,7 +183,7 @@ fun NavigationScreen(
         },
         bottomBar = {
             // 精简为 2 行高效率拇指区：1 行主 CTA + 1 行快捷控制（静音 / 结束 / 停止全部）。
-            BottomActionBarContainer {
+            BottomActionBarContainer(includeNavBarPadding = !embeddedInTabs) {
                 when {
                     state.needsSync -> Button(
                         onClick = {

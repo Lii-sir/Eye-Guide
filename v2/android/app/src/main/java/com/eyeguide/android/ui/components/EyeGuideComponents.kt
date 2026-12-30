@@ -18,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -430,12 +431,13 @@ private fun directionShort(direction: String): String = when (direction) {
     else -> "前方"
 }
 
-/** 实时摄像头预览卡（带归一化检测框角标叠加层），供低视力用户与陪同人员直观核对。 */
+/** 实时摄像头预览框（带归一化检测框叠加与浮动 HUD 插槽），支持一屏自适应撑满。 */
 @Composable
 fun CameraPreviewCard(
     detections: List<Detection>,
     onAttachSurface: (Preview.SurfaceProvider?) -> Unit,
     modifier: Modifier = Modifier,
+    overlay: @Composable BoxScope.() -> Unit = {},
 ) {
     val dangerColor = EyeGuideTheme.colors.danger
     val cautionColor = EyeGuideTheme.colors.caution
@@ -448,8 +450,7 @@ fun CameraPreviewCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .aspectRatio(4f / 3f)
-            .clip(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(24.dp))
             .background(Color(0xFF0A1018)),
     ) {
         AndroidView(
@@ -492,32 +493,33 @@ fun CameraPreviewCard(
             }
         }
 
-        // 左上角半透明实时标签
-        Surface(
+        // 顶部柔和暗角渐变，保证浮动胶囊清晰可读
+        Box(
             modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(10.dp),
-            shape = RoundedCornerShape(999.dp),
-            color = Color.Black.copy(alpha = 0.58f),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF34D399)),
-                )
-                Text(
-                    text = "实时预览 · ${detections.size} 个目标",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White,
-                )
-            }
-        }
+                .fillMaxWidth()
+                .height(84.dp)
+                .align(Alignment.TopCenter)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent),
+                    ),
+                ),
+        )
+
+        // 底部柔和暗角渐变，衬托浮动方位雷达条
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(140.dp)
+                .align(Alignment.BottomCenter)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.70f)),
+                    ),
+                ),
+        )
+
+        overlay()
     }
 }
 
@@ -841,24 +843,119 @@ fun MetricTile(
 @Composable
 fun BottomActionBarContainer(
     modifier: Modifier = Modifier,
+    includeNavBarPadding: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp,
-        shadowElevation = 8.dp,
+        tonalElevation = 1.dp,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             HorizontalDivider(color = EyeGuideTheme.colors.subtleDivider)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .then(if (includeNavBarPadding) Modifier.navigationBarsPadding() else Modifier)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 content = content,
             )
+        }
+    }
+}
+
+/** 底部三标签导航项描述。 */
+data class EyeGuideNavTabItem(
+    val id: String,
+    val label: String,
+    val icon: ImageVector,
+    val showActiveDot: Boolean = false,
+)
+
+/**
+ * 面向盲人/低视力优化的底部三标签导航栏：
+ * 大热区（>=64dp）、高对比选中胶囊、清晰图标+文字与 TalkBack 选中语义。
+ */
+@Composable
+fun EyeGuideBottomNavBar(
+    items: List<EyeGuideNavTabItem>,
+    selectedId: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 3.dp,
+        shadowElevation = 8.dp,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(color = EyeGuideTheme.colors.subtleDivider)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items.forEach { item ->
+                    val selected = item.id == selectedId
+                    val contentColor = if (selected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 58.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable { onSelect(item.id) }
+                            .semantics {
+                                contentDescription = item.label + if (selected) "，已选中" else ""
+                            },
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                        } else {
+                            Color.Transparent
+                        },
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Box {
+                                Icon(
+                                    imageVector = item.icon,
+                                    contentDescription = null,
+                                    tint = contentColor,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                                if (item.showActiveDot) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .align(Alignment.TopEnd)
+                                            .clip(CircleShape)
+                                            .background(EyeGuideTheme.colors.safe),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = item.label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                ),
+                                color = contentColor,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

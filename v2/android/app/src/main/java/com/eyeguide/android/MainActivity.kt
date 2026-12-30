@@ -13,6 +13,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,7 +49,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var capturer: CameraFrameCapturer
     private lateinit var navigation: NavigationController
     private lateinit var speech: SpeechArbiter
-    private var showNavigation by mutableStateOf(false)
+    private var activeTab by mutableStateOf("assist")
     private var startAfterPermission = false
     private var locationAfterPermission = false
     private val loginLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -59,7 +61,7 @@ class MainActivity : ComponentActivity() {
     ) { grants ->
         val requested = locationAfterPermission
         locationAfterPermission = false
-        if (requested && showNavigation && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+        if (requested && activeTab == "navigate" && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             if (grants.values.any { it }) navigation.refreshLocation() else navigation.locationPermissionDenied()
         }
     }
@@ -117,7 +119,7 @@ class MainActivity : ComponentActivity() {
                 throw OidcLoginFailure(code)
             }
         }, onCredentialsLost = {
-            stopAll(); showNavigation = false; controller.markSignedOut()
+            stopAll(); activeTab = "assist"; controller.markSignedOut()
             accessToken = ""; tokenInput = ""; developerReady = false
         }, onAuthenticated = { refreshed ->
             if (refreshed) controller.accessTokenRenewed(this)
@@ -137,9 +139,14 @@ class MainActivity : ComponentActivity() {
                 val configApplied = loginState.signedIn || BuildConfig.DEBUG && developerReady
                 var issuerInput by remember { mutableStateOf(prefs.getString("oidc_issuer", "") ?: "") }
                 var configError by remember { mutableStateOf<String?>(null) }
+                var showCameraPreview by remember {
+                    mutableStateOf(prefs.getBoolean("show_camera_preview", true))
+                }
+                val isAssistActive = uiState.lifecycle == AssistLifecycle.STARTING ||
+                    uiState.lifecycle == AssistLifecycle.RUNNING
 
                 // 前台感知/导航/定位操作保持唤醒；后台与停止立即释放。
-                val awake = uiState.shouldKeepScreenOn || showNavigation &&
+                val awake = uiState.shouldKeepScreenOn || activeTab == "navigate" &&
                     (navState.active || navState.preview || navState.busy || navState.locationStatus == "locating")
                 LaunchedEffect(awake) {
                     if (awake) {
@@ -149,80 +156,175 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                if (showNavigation) {
-                    NavigationScreen(navState, muted, uiState.lastStatusText, uiState.shouldCaptureAndUpload,
-                        onCity = { navigation.setCity(it); prefs.edit().putString("navigation_city", it).apply() },
-                        onQuery = navigation::setQuery, onSearch = navigation::search, onSelect = navigation::select,
-                        onUseLocation = {
-                            navigation.useDeviceOrigin()
-                            if (navState.status?.isDemo == false) requestLocationAndRefresh()
-                        }, onManualOrigin = navigation::useManualOrigin, onRefreshLocation = { requestLocationAndRefresh() },
-                        onLocationSettings = { startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) },
-                        onAppSettings = { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) },
-                        onPlan = navigation::plan, onAction = navigation::action, onRetry = navigation::retry,
-                        onReplan = navigation::replan, onCancel = { navigation.cancel() },
-                        onBack = { locationAfterPermission = false; navigation.leave(); showNavigation = false },
-                        onStopAll = { stopAll(); showNavigation = false },
-                        onStartAssist = { requestCameraAndStart() }, onMute = controller::toggleMute,
-                        onAutomatic = { navigation.chooseAutomatic(it, acknowledged = it) })
-                } else {
+                val onSaveDevConfig: () -> Unit = {
+                    val url = urlInput.trim().toHttpUrlOrNull()
+                    if (url == null || url.scheme != "https" || url.username.isNotEmpty() ||
+                        url.password.isNotEmpty() || url.query != null || url.fragment != null ||
+                        tokenInput.isBlank()) {
+                        developerReady = false
+                        configError = "请填写 HTTPS 服务地址和有效访问令牌；地址不能包含凭据、查询参数或片段"
+                    } else {
+                        val supplied = tokenInput.trim()
+                        authentication.signOut(false)
+                        navigation.leave() // 先用旧配置尽力结束旧路线，再替换凭据。
+                        serverUrl = url.toString().trimEnd('/')
+                        accessToken = supplied; tokenInput = supplied
+                        developerReady = true
+                        prefs.edit().putString("backend_url", serverUrl).apply()
+                        configError = null
+                        controller.markSignedIn()
+                        navigation.configure(prefs.getString("navigation_city", "北京市") ?: "北京市")
+                    }
+                }
 
-                EyeGuideScreen(
-                    state = uiState,
-                    serverUrl = urlInput,
-                    accessToken = tokenInput,
-                    configApplied = configApplied,
-                    configError = configError,
-                    onServerUrlChange = { urlInput = it; developerReady = false; configError = null },
-                    onAccessTokenChange = { tokenInput = it; developerReady = false; configError = null },
-                    onSaveConfig = {
-                        val url = urlInput.trim().toHttpUrlOrNull()
-                        if (url == null || url.scheme != "https" || url.username.isNotEmpty() ||
-                            url.password.isNotEmpty() || url.query != null || url.fragment != null ||
-                            tokenInput.isBlank()) {
-                            developerReady = false
-                            configError = "请填写 HTTPS 服务地址和有效访问令牌；地址不能包含凭据、查询参数或片段"
+                val authPanelContent: @Composable () -> Unit = {
+                    LoginPanel(
+                        if (BuildConfig.DEBUG && developerReady) {
+                            loginState.copy(message = "开发联调凭据已应用；正式登录请使用浏览器")
                         } else {
-                            val supplied = tokenInput.trim()
-                            authentication.signOut(false)
-                            navigation.leave() // 先用旧配置尽力结束旧路线，再替换凭据。
-                            serverUrl = url.toString().trimEnd('/')
-                            accessToken = supplied; tokenInput = supplied
-                            developerReady = true
-                            prefs.edit().putString("backend_url", serverUrl).apply()
-                            configError = null
-                            controller.markSignedIn()
-                            navigation.configure(prefs.getString("navigation_city", "北京市") ?: "北京市")
+                            loginState
+                        },
+                        urlInput, issuerInput, configError,
+                        onBackend = { urlInput = it; developerReady = false; configError = null },
+                        onIssuer = { issuerInput = it; developerReady = false; configError = null },
+                        onLogin = {
+                            try {
+                                val config = OidcLoginConfig(issuerInput.trim().trimEnd('/'), urlInput.trim().trimEnd('/'))
+                                authentication.signIn(config)
+                                serverUrl = config.apiBase
+                                prefs.edit().putString("oidc_issuer", config.issuer).putString("backend_url", config.apiBase).apply()
+                                configError = null
+                            } catch (_: Exception) { configError = "请填写维护者提供的HTTPS辅助服务与身份服务地址" }
+                        },
+                        onLogout = { authentication.signOut() },
+                        onCancel = { authentication.signOut(false) },
+                    )
+                }
+
+                val showDevCreds = BuildConfig.DEBUG && !loginState.signedIn && loginState.status != "signing_in"
+
+                if (!configApplied && !isAssistActive) {
+                    androidx.compose.material3.Surface(
+                        color = androidx.compose.material3.MaterialTheme.colorScheme.background,
+                    ) {
+                        com.eyeguide.android.ui.OnboardingScreen(
+                            serverUrl = urlInput,
+                            accessToken = tokenInput,
+                            configApplied = configApplied,
+                            configError = configError,
+                            onServerUrlChange = { urlInput = it; developerReady = false; configError = null },
+                            onAccessTokenChange = { tokenInput = it; developerReady = false; configError = null },
+                            onSaveConfig = onSaveDevConfig,
+                            showDevelopmentCredentials = showDevCreds,
+                            authenticationContent = authPanelContent,
+                        )
+                    }
+                } else {
+                    val switchTab: (String) -> Unit = { next ->
+                        if (next != activeTab) {
+                            if (activeTab == "navigate") {
+                                locationAfterPermission = false
+                                navigation.leave()
+                            }
+                            activeTab = next
+                            if (next == "navigate") {
+                                navigation.enter()
+                            }
                         }
-                    },
-                    onStartClick = { requestCameraAndStart() },
-                    onStopClick = {
-                        stopAll()
-                    },
-                    onToggleMute = { controller.toggleMute() },
-                    onOpenNavigation = { showNavigation = true; navigation.enter() },
-                    navigationMessage = navState.error?.takeIf { it.contains("服务端结束未确认") },
-                    isMuted = muted,
-                    showDevelopmentCredentials = BuildConfig.DEBUG && !loginState.signedIn && loginState.status != "signing_in",
-                    onAttachPreviewSurface = { surfaceProvider ->
-                        capturer.setPreviewSurfaceProvider(surfaceProvider)
-                    },
-                    authenticationContent = {
-                        LoginPanel(if (BuildConfig.DEBUG && developerReady) loginState.copy(message = "开发联调凭据已应用；正式登录请使用浏览器") else loginState,
-                            urlInput, issuerInput, configError,
-                            onBackend = { urlInput = it; developerReady = false; configError = null },
-                            onIssuer = { issuerInput = it; developerReady = false; configError = null },
-                            onLogin = {
-                                try {
-                                    val config = OidcLoginConfig(issuerInput.trim().trimEnd('/'), urlInput.trim().trimEnd('/'))
-                                    authentication.signIn(config)
-                                    serverUrl = config.apiBase
-                                    prefs.edit().putString("oidc_issuer", config.issuer).putString("backend_url", config.apiBase).apply()
-                                    configError = null
-                                } catch (_: Exception) { configError = "请填写维护者提供的HTTPS辅助服务与身份服务地址" }
-                            }, onLogout = { authentication.signOut() }, onCancel = { authentication.signOut(false) })
-                    },
-                )
+                    }
+
+                    androidx.compose.foundation.layout.Column(
+                        modifier = androidx.compose.ui.Modifier.fillMaxSize(),
+                    ) {
+                        androidx.compose.material3.Surface(
+                            modifier = androidx.compose.ui.Modifier.weight(1f),
+                            color = androidx.compose.material3.MaterialTheme.colorScheme.background,
+                        ) {
+                            when (activeTab) {
+                                "navigate" -> NavigationScreen(
+                                    navState, muted, uiState.lastStatusText, uiState.shouldCaptureAndUpload,
+                                    onCity = { navigation.setCity(it); prefs.edit().putString("navigation_city", it).apply() },
+                                    onQuery = navigation::setQuery, onSearch = navigation::search, onSelect = navigation::select,
+                                    onUseLocation = {
+                                        navigation.useDeviceOrigin()
+                                        if (navState.status?.isDemo == false) requestLocationAndRefresh()
+                                    },
+                                    onManualOrigin = navigation::useManualOrigin,
+                                    onRefreshLocation = { requestLocationAndRefresh() },
+                                    onLocationSettings = { startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) },
+                                    onAppSettings = { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) },
+                                    onPlan = navigation::plan, onAction = navigation::action, onRetry = navigation::retry,
+                                    onReplan = navigation::replan, onCancel = { navigation.cancel() },
+                                    onBack = { switchTab("assist") },
+                                    onStopAll = { stopAll(); activeTab = "assist" },
+                                    onStartAssist = { requestCameraAndStart() }, onMute = controller::toggleMute,
+                                    onAutomatic = { navigation.chooseAutomatic(it, acknowledged = it) },
+                                    embeddedInTabs = true,
+                                )
+
+                                "settings" -> com.eyeguide.android.ui.SettingsScreen(
+                                    state = uiState,
+                                    showCameraPreview = showCameraPreview,
+                                    onToggleCameraPreview = { enabled ->
+                                        showCameraPreview = enabled
+                                        prefs.edit().putBoolean("show_camera_preview", enabled).apply()
+                                    },
+                                    serverUrl = urlInput,
+                                    accessToken = tokenInput,
+                                    configApplied = configApplied,
+                                    configError = configError,
+                                    onServerUrlChange = { urlInput = it; developerReady = false; configError = null },
+                                    onAccessTokenChange = { tokenInput = it; developerReady = false; configError = null },
+                                    onSaveConfig = onSaveDevConfig,
+                                    showDevelopmentCredentials = showDevCreds,
+                                    authenticationContent = authPanelContent,
+                                )
+
+                                else -> EyeGuideScreen(
+                                    state = uiState,
+                                    configApplied = configApplied,
+                                    showCameraPreview = showCameraPreview,
+                                    onToggleCameraPreview = {
+                                        val next = !showCameraPreview
+                                        showCameraPreview = next
+                                        prefs.edit().putBoolean("show_camera_preview", next).apply()
+                                    },
+                                    onStartClick = { requestCameraAndStart() },
+                                    onStopClick = { stopAll() },
+                                    onToggleMute = { controller.toggleMute() },
+                                    navigationMessage = navState.error?.takeIf { it.contains("服务端结束未确认") },
+                                    isMuted = muted,
+                                    onAttachPreviewSurface = { surfaceProvider ->
+                                        capturer.setPreviewSurfaceProvider(surfaceProvider)
+                                    },
+                                )
+                            }
+                        }
+
+                        com.eyeguide.android.ui.components.EyeGuideBottomNavBar(
+                            items = listOf(
+                                com.eyeguide.android.ui.components.EyeGuideNavTabItem(
+                                    id = "assist",
+                                    label = "避障",
+                                    icon = com.eyeguide.android.ui.components.EyeGuideIcons.Shield,
+                                    showActiveDot = uiState.shouldCaptureAndUpload,
+                                ),
+                                com.eyeguide.android.ui.components.EyeGuideNavTabItem(
+                                    id = "navigate",
+                                    label = "导航",
+                                    icon = com.eyeguide.android.ui.components.EyeGuideIcons.Navigation,
+                                    showActiveDot = navState.active,
+                                ),
+                                com.eyeguide.android.ui.components.EyeGuideNavTabItem(
+                                    id = "settings",
+                                    label = "设置",
+                                    icon = com.eyeguide.android.ui.components.EyeGuideIcons.Sliders,
+                                ),
+                            ),
+                            selectedId = activeTab,
+                            onSelect = switchTab,
+                        )
+                    }
                 }
             }
         }
@@ -240,7 +342,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestLocationAndRefresh() {
-        if (!showNavigation || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+        if (activeTab != "navigate" || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
         val granted = listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION).any {
             ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }
         if (granted) navigation.refreshLocation()
@@ -263,7 +365,7 @@ class MainActivity : ComponentActivity() {
         startAfterPermission = false
         locationAfterPermission = false
         navigation.leave()
-        showNavigation = false
+        activeTab = "assist"
         speech.stopAll()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         super.onStop()
