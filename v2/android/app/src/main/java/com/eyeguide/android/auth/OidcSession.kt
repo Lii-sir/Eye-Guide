@@ -46,6 +46,7 @@ class OidcSession(
     private val onCredentialsLost: () -> Unit, private val onAuthenticated: (Boolean) -> Unit,
     dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val nowMs: () -> Long = { System.nanoTime()/1_000_000 },
+    private val authorizationTimeoutMs: Long = 180_000,
 ) {
     private val scope = CoroutineScope(SupervisorJob()+dispatcher)
     private val _state = MutableStateFlow(LoginUiState())
@@ -84,7 +85,8 @@ class OidcSession(
         operation = scope.launch {
             var candidate: LoginTokens? = null
             try {
-                candidate = provider.authorize(value)
+                // 外部浏览器可能停在证书/网络页面；到期撤销本次等待，允许用户重新登录。
+                candidate = withTimeout(authorizationTimeoutMs) { provider.authorize(value) }
                 if (token != generation || released) { discard(value, candidate); return@launch }
                 require(candidate.accessToken.isNotBlank() && candidate.validForMs in 5_001..3_600_000)
                 val verifiedUser = probe.userId(value, candidate.accessToken)
@@ -93,6 +95,11 @@ class OidcSession(
                 tokens = candidate; expires = nowMs()+candidate.validForMs; userId = verifiedUser
                 _state.value = LoginUiState("signed_in", "已登录，可开始辅助；重启应用后需要重新登录")
                 onAuthenticated(false); schedule()
+            } catch (_: TimeoutCancellationException) {
+                if (token == generation && !released) {
+                    clear(); _state.value = LoginUiState(message = "浏览器登录等待超时，已取消本次授权；请检查浏览器后重试")
+                }
+                candidate?.let { discard(value, it) }
             } catch (error: CancellationException) {
                 candidate?.let { discard(value, it) }; throw error
             } catch (_: Exception) {

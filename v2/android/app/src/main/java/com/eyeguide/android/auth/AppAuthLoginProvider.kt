@@ -57,18 +57,20 @@ class AppAuthLoginProvider(context: Context, private val launchBrowser: (Intent)
             val response = wait.await()
             return token(response.createTokenExchangeRequest(), null)
         } finally {
-            if (pending === wait) pending = null
+            if (pending === wait) cancelAuthorization()
         }
     }
 
     /** ActivityResult进入此处；取消/旧返回无法完成新的授权请求。 */
     fun onBrowserResult(intent: Intent?) {
+        val response = intent?.let { AuthorizationResponse.fromIntent(it) }
+        // 已取消旧请求的迟到回调不能撤销当前新请求。
+        if (response != null && (response.state != expectedState || response.request.redirectUri != expectedRedirect)) return
         val kind = requestKind
         requestKind = null
         if (kind != "login") return
         val wait = pending ?: return
         pending = null
-        val response = intent?.let { AuthorizationResponse.fromIntent(it) }
         if (intent != null && response != null && response.state == expectedState && response.request.redirectUri == expectedRedirect &&
             AuthorizationException.fromIntent(intent) == null) wait.complete(response)
         else wait.completeExceptionally(IOException("浏览器授权未完成"))
@@ -145,6 +147,10 @@ class AppAuthLoginProvider(context: Context, private val launchBrowser: (Intent)
         launchBrowser(service.getEndSessionRequestIntent(request))
     }
 
-    override fun cancelAuthorization() { pending?.cancel(); pending = null }
+    override fun cancelAuthorization() {
+        val wait = pending
+        pending = null; requestKind = null; expectedState = null; expectedRedirect = null
+        wait?.cancel()
+    }
     override fun release() { cancelAuthorization(); service.dispose(); http.dispatcher.cancelAll() }
 }

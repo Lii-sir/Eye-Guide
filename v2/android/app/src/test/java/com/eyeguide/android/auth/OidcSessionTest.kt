@@ -21,6 +21,29 @@ class OidcSessionTest {
         override fun release() = Unit
     }
 
+    @Test fun browserTimeoutClearsAuthorityAndAllowsAnotherLogin() = runTest {
+        var attempts = 0
+        val provider = object : Provider() {
+            override suspend fun authorize(config: OidcLoginConfig): LoginTokens {
+                if (++attempts == 1) awaitCancellation()
+                return super.authorize(config)
+            }
+        }
+        val callbacks = mutableListOf<Boolean>()
+        val session = OidcSession(provider, IdentityProbe { _, _ -> "verified-user" }, {}, { callbacks += it },
+            UnconfinedTestDispatcher(testScheduler), nowMs = { testScheduler.currentTime }, authorizationTimeoutMs = 1_000)
+        try {
+            session.foreground(false); session.signIn(config); runCurrent()
+            advanceTimeBy(1_001); runCurrent()
+            assertEquals("signed_out", session.state.value.status)
+            assertTrue(session.state.value.message.contains("超时"))
+            assertNull(session.accessToken()); assertTrue(callbacks.isEmpty())
+            session.signIn(config); runCurrent()
+            assertEquals("controlled-a", session.accessToken())
+            assertEquals(listOf(false), callbacks)
+        } finally { session.release(); runCurrent() }
+    }
+
     @Test fun verifiedLoginRefreshIsSingleFlightAndLogoutClearsAuthority() = runTest {
         val gate = CompletableDeferred<Unit>()
         val provider = object : Provider() {
