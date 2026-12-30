@@ -11,8 +11,8 @@ import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +31,7 @@ import com.eyeguide.android.location.AndroidLocationReader
 import com.eyeguide.android.navigation.NavigationController
 import com.eyeguide.android.ui.NavigationScreen
 import com.eyeguide.android.ui.EyeGuideScreen
+import com.eyeguide.android.ui.theme.EyeGuideTheme
 import com.eyeguide.android.auth.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.UUID
@@ -75,6 +76,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
         val prefs = getSharedPreferences("eyeguide_local", Context.MODE_PRIVATE)
@@ -124,7 +126,7 @@ class MainActivity : ComponentActivity() {
         }, nowMs = { SystemClock.elapsedRealtime() })
 
         setContent {
-            MaterialTheme {
+            EyeGuideTheme {
                 val uiState by controller.state.collectAsStateWithLifecycle()
                 val navState by navigation.state.collectAsStateWithLifecycle()
                 val loginState by authentication.state.collectAsStateWithLifecycle()
