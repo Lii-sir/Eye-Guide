@@ -7,7 +7,24 @@ import kotlinx.serialization.Serializable
 @Serializable data class Coordinate(val longitude: Double, val latitude: Double,
     @SerialName("coordinate_system") val coordinateSystem: String)
 @Serializable data class MapPlace(@SerialName("place_id") val placeId: String, val name: String,
-    val address: String, val point: Coordinate)
+    val address: String, val point: Coordinate, val provider: String? = null, val kind: String = "unknown",
+    @SerialName("type_name") val typeName: String? = null, @SerialName("type_code") val typeCode: String? = null,
+    val province: String? = null, val city: String? = null, val district: String? = null) {
+    val typeLabel: String get() = when (kind) {
+        "metro_station" -> "地铁站"
+        "metro_entrance" -> "地铁站出入口"
+        "bus_stop" -> "公交站"
+        "rail_station" -> "轨道车站"
+        "entrance" -> "出入口"
+        "poi" -> typeName?.split(';')?.filter { it.isNotBlank() }?.distinct()?.joinToString(" / ") ?: "普通地点（细分类别未提供）"
+        else -> "类型待核对" + (typeName?.let { "：$it" } ?: "（未提供）")
+    }
+    val areaLabel: String get() = listOfNotNull(province, city, district).filter { it.isNotBlank() }
+        .distinct().joinToString(" ").let { if (district.isNullOrBlank()) "$it 区县未提供".trim() else it }
+    val sourceLabel: String get() = when (provider) { "amap" -> "高德地图"; "demo" -> "演示数据"; else -> provider?.takeIf { it.isNotBlank() } ?: "来源未提供" }
+    val details: String get() = "$typeLabel；$areaLabel；${address.ifBlank { "详细地址未提供" }}；来源：$sourceLabel"
+    val selectionSummary: String get() = "$name；$details"
+}
 @Serializable data class PlaceSearch(val keywords: String, val city: String)
 @Serializable data class PlaceResults(val provider: String, @SerialName("is_demo") val isDemo: Boolean,
     val items: List<MapPlace>)
@@ -16,7 +33,7 @@ import kotlinx.serialization.Serializable
     @SerialName("progress_mode") val progressMode: String = "manual")
 @Serializable data class RouteOrigin(val point: Coordinate, val label: String, val source: String = "manual",
     @SerialName("observed_at") val observedAt: String? = null,
-    @SerialName("accuracy_meters") val accuracyMeters: Double? = null)
+    @SerialName("accuracy_meters") val accuracyMeters: Double? = null, val place: MapPlace? = null)
 @Serializable data class PlanWalkingRoute(@SerialName("device_id") val deviceId: String,
     val origin: RouteOrigin, val destination: MapPlace)
 @Serializable data class RouteRevision(@SerialName("expected_revision") val expectedRevision: Int)
@@ -44,5 +61,7 @@ import kotlinx.serialization.Serializable
     @SerialName("speech_priority") val speechPriority: String = "normal",
     @SerialName("accessibility_verified") val accessibilityVerified: Boolean = false,
     @SerialName("automatic_progress_available") val automaticProgressAvailable: Boolean = false,
-    @SerialName("automatic_progress_blocker") val automaticProgressBlocker: String? = null)
+    @SerialName("automatic_progress_blocker") val automaticProgressBlocker: String? = null,
+    @SerialName("origin_place") val originPlace: MapPlace? = null,
+    @SerialName("destination_place") val destinationPlace: MapPlace? = null)
 @Serializable data class CurrentNavigation(val route: NavigationView? = null)

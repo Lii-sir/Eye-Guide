@@ -42,8 +42,9 @@ class AutomaticProgressTest {
             UnconfinedTestDispatcher(testScheduler), nowElapsedMs = { testScheduler.currentTime },
             nowInstant = { wall.plusMillis(testScheduler.currentTime) })
         try {
-            controller.configure(); controller.enter(); runCurrent()
-            controller.select(true, startPlace); controller.select(false, endPlace)
+            controller.configure("北京市"); controller.enter(); runCurrent()
+            controller.setQuery(true, "起点"); controller.search(true); runCurrent(); controller.select(true, startPlace)
+            controller.setQuery(false, "终点"); controller.search(false); runCurrent(); controller.select(false, endPlace)
             controller.plan(); runCurrent(); controller.action("confirm"); runCurrent(); output.done()
             controller.chooseAutomatic(true) // 没有数据使用确认，不能启用或采集。
             assertEquals(0, api.enabledCalls); assertNull(location.result)
@@ -91,8 +92,10 @@ class AutomaticProgressTest {
         val controller = NavigationController(api, location, speech, { "installation" }, "test",
             UnconfinedTestDispatcher(testScheduler), nowElapsedMs = { testScheduler.currentTime })
         try {
-            controller.configure(); controller.enter(); runCurrent()
-            controller.select(true, startPlace); controller.select(false, endPlace); controller.plan(); runCurrent()
+            controller.configure("北京市"); controller.enter(); runCurrent()
+            controller.setQuery(true, "起点"); controller.search(true); runCurrent(); controller.select(true, startPlace)
+            controller.setQuery(false, "终点"); controller.search(false); runCurrent(); controller.select(false, endPlace)
+            controller.plan(); runCurrent()
             controller.action("confirm"); runCurrent(); controller.chooseAutomatic(true, true); runCurrent()
             advanceTimeBy(2_000); runCurrent()
             location.result?.invoke(LocationFix(0.0, 0.0, 0, testScheduler.currentTime, 30.0)); runCurrent()

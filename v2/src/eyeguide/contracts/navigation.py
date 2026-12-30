@@ -22,6 +22,13 @@ class MapPlace(ContractModel):
     name: str = Field(min_length=1, max_length=128)
     address: str = Field(max_length=256)
     point: Coordinate
+    provider: str | None = Field(default=None, min_length=1, max_length=32, pattern=r"^[a-z0-9_-]+$")
+    kind: Literal["unknown", "poi", "metro_station", "metro_entrance", "bus_stop", "rail_station", "entrance"] = "unknown"
+    type_name: str | None = Field(default=None, min_length=1, max_length=128)
+    type_code: str | None = Field(default=None, min_length=1, max_length=32)
+    province: str | None = Field(default=None, min_length=1, max_length=64)
+    city: str | None = Field(default=None, min_length=1, max_length=64)
+    district: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class PlaceSearch(ContractModel):
@@ -49,11 +56,14 @@ class RouteOrigin(ContractModel):
     source: Literal["manual", "device"] = "manual"
     observed_at: AwareDatetime | None = None
     accuracy_meters: float | None = Field(default=None, ge=0, le=100000)
+    place: MapPlace | None = None
 
     @model_validator(mode="after")
     def device_requires_fix_metadata(self):
         if self.source == "device" and (self.observed_at is None or self.accuracy_meters is None):
             raise ValueError("设备定位必须提供采集时间与精度")
+        if self.place is not None and (self.source != "manual" or self.place.point != self.point or self.place.name != self.label):
+            raise ValueError("手选起点的标识、名称和坐标必须与所选候选一致")
         return self
 
 
@@ -94,6 +104,8 @@ class NavigationView(ContractModel):
     is_demo: bool
     origin_label: str
     destination_label: str
+    origin_place: MapPlace | None = None
+    destination_place: MapPlace | None = None
     origin: Coordinate
     destination: Coordinate
     distance_meters: float = Field(ge=0)

@@ -33,6 +33,7 @@ def exclusive(root):
 
 async def resume(root):
     state = record(root)
+    state.update(result="pending", previous_cleanup_errors=state.pop("cleanup_errors", []))
     if state.get("profile") != "local_candidate_not_production":
         raise ValueError("local candidate required")
     if state.get("map_mode") == "explicit_demo":
@@ -113,6 +114,7 @@ async def resume(root):
         app = create_app()
         listener = socket.socket(); listener.bind(("127.0.0.1", api_port))
         server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="warning", ws="websockets-sansio",
+            timeout_graceful_shutdown=10,
             ssl_certfile=values["EYEGUIDE_TLS_CERT"], ssl_keyfile=values["EYEGUIDE_TLS_KEY"]))
         serving = asyncio.create_task(server.serve(sockets=[listener]))
         emit("loading_models")

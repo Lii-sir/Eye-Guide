@@ -23,6 +23,13 @@ class Place:
     name: str
     address: str
     point: GeoPoint
+    provider: str | None = None
+    kind: str = "unknown"
+    type_name: str | None = None
+    type_code: str | None = None
+    province: str | None = None
+    city: str | None = None
+    district: str | None = None
 
 
 @dataclass(frozen=True)

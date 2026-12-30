@@ -203,6 +203,48 @@
             "title": "Address",
             "type": "string"
           },
+          "city": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "City"
+          },
+          "district": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "District"
+          },
+          "kind": {
+            "default": "unknown",
+            "enum": [
+              "unknown",
+              "poi",
+              "metro_station",
+              "metro_entrance",
+              "bus_stop",
+              "rail_station",
+              "entrance"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
           "name": {
             "maxLength": 128,
             "minLength": 1,
@@ -217,6 +259,63 @@
           },
           "point": {
             "$ref": "#/components/schemas/Coordinate"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "minLength": 1,
+                "pattern": "^[a-z0-9_-]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Provider"
+          },
+          "province": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Province"
+          },
+          "type_code": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Type Code"
+          },
+          "type_name": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Type Name"
           }
         },
         "required": [
@@ -320,6 +419,17 @@
             "title": "Destination Label",
             "type": "string"
           },
+          "destination_place": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MapPlace"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "distance_meters": {
             "minimum": 0,
             "title": "Distance Meters",
@@ -360,6 +470,17 @@
           "origin_label": {
             "title": "Origin Label",
             "type": "string"
+          },
+          "origin_place": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MapPlace"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "progress_mode": {
             "default": "manual",
@@ -662,6 +783,17 @@
             ],
             "default": null,
             "title": "Observed At"
+          },
+          "place": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MapPlace"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "point": {
             "$ref": "#/components/schemas/Coordinate"

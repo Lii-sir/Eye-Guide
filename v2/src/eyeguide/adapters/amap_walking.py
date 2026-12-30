@@ -9,6 +9,7 @@ from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, buil
 
 from eyeguide.domain.identity import IdentityError
 from eyeguide.domain.navigation import GeoPoint, Place, WalkingRoute, WalkingStep
+from eyeguide.domain.place_matching import rank_places
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -19,6 +20,33 @@ class NoRedirect(HTTPRedirectHandler):
 def point_from_text(value):
     longitude, latitude = str(value).split(",")
     return GeoPoint(float(longitude), float(latitude), "gcj02")
+
+
+def optional_text(value, limit):
+    if not isinstance(value, str):
+        return None
+    value = " ".join(value.split()).strip()
+    return value[:limit] or None
+
+
+def place_kind(type_code, type_name):
+    # 高德150500/150501为地铁主点/出入口，仅在供应商边界解释。
+    types = (type_name or "").split(";")
+    if type_code in ("150500", "150501"):
+        if type_name and "地铁站" not in types:
+            return "unknown"
+        return "metro_entrance" if type_code == "150501" else "metro_station"
+    if "地铁站" in types:
+        if type_code and not type_code.startswith("1505"):
+            return "unknown"
+        return "metro_entrance" if "出入口" in types else "metro_station"
+    if "公交车站" in types:
+        return "bus_stop"
+    if any(value in types for value in ("火车站", "轻轨站")):
+        return "rail_station"
+    if "出入口" in types:
+        return "entrance"
+    return "poi" if type_code or type_name else "unknown"
 
 
 class AmapWalking:
@@ -65,18 +93,24 @@ class AmapWalking:
                                                   "page_size": "10", "page_num": "1", "output": "json"})
         try:
             places = []
+            seen = set()
             for item in result.get("pois", [])[:10]:
                 if not item.get("location"):
                     continue
                 name = item["name"]
-                address = item.get("address") or ""
+                address = optional_text(item.get("address"), 256) or ""
                 if not isinstance(name, str) or not name or len(name) > 128:
                     continue
-                if not isinstance(item.get("id"), str) or not item["id"]:
+                if not isinstance(item.get("id"), str) or not item["id"] or len(item["id"]) > 128 or item["id"] in seen:
                     continue
-                places.append(Place(item["id"][:128], name, address[:256] if isinstance(address, str) else "",
-                                    point_from_text(item["location"])))
-            return tuple(places)
+                seen.add(item["id"])
+                type_code = optional_text(item.get("typecode"), 32)
+                type_name = optional_text(item.get("type"), 128)
+                places.append(Place(item["id"], name, address, point_from_text(item["location"]),
+                    provider=self.name, kind=place_kind(type_code, type_name), type_name=type_name, type_code=type_code,
+                    province=optional_text(item.get("pname"), 64), city=optional_text(item.get("cityname"), 64),
+                    district=optional_text(item.get("adname"), 64)))
+            return rank_places(places, keywords)
         except (KeyError, TypeError, ValueError, AttributeError):
             raise IdentityError("MAP_UNAVAILABLE", "地图地点结果格式无效，请重试", retryable=True) from None
 
@@ -140,8 +174,8 @@ class DemoWalking:
     available = True
 
     def search(self, keywords, city):
-        return (Place("demo-start", "演示起点（不是实际地点）", "仅供协议联调", GeoPoint(116.4, 39.9)),
-                Place("demo-end", "演示终点（不是实际地点）", "仅供协议联调", GeoPoint(116.401, 39.901)))
+        return (Place("demo-start", "演示起点（不是实际地点）", "仅供协议联调", GeoPoint(116.4, 39.9), provider="demo"),
+                Place("demo-end", "演示终点（不是实际地点）", "仅供协议联调", GeoPoint(116.401, 39.901), provider="demo"))
 
     def walking(self, origin, destination):
         if origin.coordinate_system != "gcj02" or destination.coordinate_system != "gcj02":

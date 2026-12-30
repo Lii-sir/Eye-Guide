@@ -58,6 +58,29 @@ open class FixtureApi(val demo: Boolean = true) : NavigationApi {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class NavigationControllerTest {
+    @Test fun candidatesNeedExplicitCurrentSelectionAndSummaryDisambiguatesMissingMetadata() = runTest {
+        val api = FixtureApi(); val output = RecordingOutput()
+        val speech = SpeechArbiter(output) { testScheduler.currentTime }
+        val controller = NavigationController(api, FixtureLocation(), speech, { "installation" }, "test",
+            UnconfinedTestDispatcher(testScheduler), nowElapsedMs = { testScheduler.currentTime })
+        try {
+            controller.configure("北京市"); controller.enter(); runCurrent()
+            controller.setQuery(true, "起点"); controller.search(true); runCurrent()
+            assertNull(controller.state.value.origin) // 第一条候选也不能自动选中。
+            controller.setQuery(true, "其他起点"); controller.select(true, startPlace)
+            assertNull(controller.state.value.origin)
+            controller.search(true); runCurrent(); controller.select(true, startPlace)
+            assertEquals(startPlace, controller.state.value.origin)
+            assertTrue(startPlace.selectionSummary.contains("类型待核对"))
+            assertTrue(startPlace.selectionSummary.contains("区县未提供"))
+            assertFalse(startPlace.selectionSummary.contains("116.4"))
+            val hotel = endPlace.copy(name = "旅舍(东单地铁站店)", kind = "poi", typeName = "住宿服务;青年旅舍",
+                provider = "amap", district = "东城区")
+            assertTrue(hotel.selectionSummary.contains("青年旅舍"))
+            assertTrue(hotel.selectionSummary.contains("东城区"))
+            assertTrue(hotel.copy(provider = "another_map").selectionSummary.contains("another_map"))
+        } finally { controller.release(); speech.release(); runCurrent() }
+    }
     @Test fun demoFlowAndUncertainAdvanceSynchronizeWithoutDoubleStep() = runTest {
         val api=FixtureApi();val location=FixtureLocation();val output=RecordingOutput()
         val speech=SpeechArbiter(output) { testScheduler.currentTime }
@@ -104,7 +127,8 @@ class NavigationControllerTest {
         val controller=NavigationController(api,location,speech,{"installation"},"test",UnconfinedTestDispatcher(testScheduler),
             nowElapsedMs={testScheduler.currentTime})
         try {
-            controller.configure("北京市");controller.enter();runCurrent();controller.select(false,endPlace)
+            controller.configure("北京市");controller.enter();runCurrent()
+            controller.setQuery(false,"终点");controller.search(false);runCurrent();controller.select(false,endPlace)
             controller.useDeviceOrigin();controller.locationPermissionDenied()
             controller.plan();assertNull(api.planRequest)
             controller.refreshLocation();location.result?.invoke(LocationFix(116.4,39.9,0,-31_000,5.0));runCurrent()
@@ -115,7 +139,8 @@ class NavigationControllerTest {
             api.confirmGate=CompletableDeferred();controller.action("confirm");runCurrent()
             controller.cancel();late?.invoke(LocationFix(0.0,0.0,0,0,1.0));api.confirmGate?.complete(Unit);runCurrent()
             assertNull(controller.state.value.route);assertNull(controller.state.value.fix)
-            assertTrue(output.calls.isEmpty())
+            // 已明确选择地点时会播报选点摘要；取消后的迟到路线不能新增播报。
+            assertEquals(1, output.calls.size)
         } finally { controller.release();speech.release();runCurrent() }
     }
 }

@@ -1,0 +1,31 @@
+# 地点候选核对与发布顺序（中国大陆先接高德，核心/Android不依赖高德SDK或分类码）。
+# 供应商字段参考：https://lbs.amap.com/api/webservice/guide/api/newpoisearch
+# 地铁主点/出入口区别：https://lbs.amap.com/faq/webservice/webservice-api/poi-search/43253
+#
+# 先部署更新后的API，使用原数据库/issuer/证书；不需要数据库迁移，地点信息只进入短期路线状态。
+# 然后按android-phone-debug.example构建/安装APK，不把APK、CA、Key、运行报告提交Git。
+#
+# MapPlace保留place_id、provider、kind、type_name/type_code、province/city/district及address。
+# (provider,place_id)稳定标识候选；高德ID不截断、不混用；供应商编码只在适配器解释。
+# kind包括metro_station、metro_entrance、bus_stop、rail_station、entrance、poi、unknown。
+# 分类必须来自供应商元数据；“旅舍(东单地铁站店)”仍是住宿地点，不能从名称推断为地铁站。
+# 类型缺失或地铁分类元数据矛盾为unknown，区域/地址缺失明确显示未提供；来源不是无障碍认证。
+#
+# 排序使用规范化精确名称、查询意图与地点类型，保留其他候选，不替用户确认。
+# 手机候选按钮/确认框/TalkBack合并文本包含名称、类型、区县、地址和来源。
+# 点击后先核对再确认选择；修改搜索条件使旧候选失效。已选择地点的中文摘要使用原普通
+# 导航语音通道，不能打断紧急感知语音；排队摘要过期、改选、退出或停止时作废。
+# RouteOrigin.place可选以兼容旧客户端；存在时必须是manual且名称/坐标与origin一致。
+# NavigationView.origin_place/destination_place为原选择的快照，预览同时显示距离与步数。
+# 路线仍须单独确认，仍默认手动推进；不自动到达，不保证入口可达或无障碍。
+#
+# 一次真实、非个人位置验收（复用现有已就绪候选）：
+# .\v2\.venv\Scripts\python.exe -B v2/scripts/verify_candidate_map.py --run-dir v2/.local/candidates/PHONE-NEW --exercise-public-route
+# 只调用3次搜索/1次步行；王府井主站BV10006496、东单主站BV10013440本轮均为150500，
+# 东城区、两条源地址为地铁线路信息；主站839米/7步。实际变更以供应商结果为准，不硬编码选点。
+# “东单”歧义检索保留不同类型候选；站点验证需类型、名称、ID和明确选择共同满足，不能只含站名。
+# 输出map-verification.json在忽略的候选目录；这是PC端正式API验证，不代表手机语音端到端延迟。
+#
+# 手机短验收：手动起点，分别核对两站信息和确认框，确认后听中文地点摘要；预览/确认路线，
+# 重复一次指令并结束。不请求当前位置、相机或录像，不重跑先前已通过的三模型/停止长流程。
+# TalkBack完整焦点遍历、实际紧急告警抢占、手机采集到音频开始的延迟，未实测时分别记待验。

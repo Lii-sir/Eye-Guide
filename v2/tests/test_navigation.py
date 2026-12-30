@@ -40,6 +40,45 @@ def body(device_id=None):
 
 
 class NavigationTests(unittest.TestCase):
+    def test_amap_metadata_ranking_distinguishes_station_entrance_hotel_and_missing_data(self):
+        provider = AmapWalking("fixture-key")
+        rows = [
+            {"id": "hotel", "name": "青年旅舍(东单地铁站店)", "typecode": "100100", "type": "住宿服务;旅馆招待所", "address": "测试商户地址"},
+            {"id": "entrance", "name": "东单地铁站A口", "typecode": "150501", "type": "交通设施服务;地铁站;出入口"},
+            {"id": "station", "name": "东单(地铁站)", "typecode": "150500", "type": "交通设施服务;地铁站;地铁站",
+             "pname": "北京市", "cityname": "北京市", "adname": "东城区", "address": "东单北大街"},
+            {"id": "unknown", "name": "东单地铁站", "address": [], "type": [], "adname": []},
+        ]
+        for row in rows:
+            row["location"] = "116.418,39.908"
+        with patch.object(provider, "_request", return_value={"status": "1", "pois": rows+[rows[2]]}):
+            places = provider.search("东单地铁站", "北京市")
+            exits = provider.search("东单地铁站出入口", "北京市")
+        self.assertEqual(places[0].place_id, "station")
+        self.assertEqual(exits[0].place_id, "entrance")
+        self.assertEqual(len(places), 4)  # 相同供应商ID去重，不截断/混淆候选身份。
+        self.assertEqual((places[0].provider, places[0].kind, places[0].district), ("amap", "metro_station", "东城区"))
+        by_id = {place.place_id: place for place in places}
+        self.assertEqual(by_id["hotel"].kind, "poi")
+        self.assertEqual(by_id["unknown"].kind, "unknown")
+        self.assertIsNone(by_id["unknown"].district)
+        self.assertEqual(by_id["unknown"].address, "")
+
+    def test_selected_place_metadata_survives_preview_and_mismatched_origin_is_rejected(self):
+        request = body()
+        request["destination"].update(provider="demo", kind="poi", type_name="测试地点", district="测试区")
+        request["origin"]["place"] = {**request["destination"], "place_id": "chosen-origin", "name": "手动起点",
+                                        "point": request["origin"]["point"]}
+        service = NavigationService(DemoWalking(), Clock())
+        record = service.plan(uuid4(), PlanWalkingRoute.model_validate(request), uuid4(), lambda: None)
+        view = service.view(record)
+        self.assertEqual(view.state, "preview")  # 搜索/选择/排序不隐式确认路线。
+        self.assertEqual(view.origin_place.place_id, "chosen-origin")
+        self.assertEqual(view.destination_place.district, "测试区")
+        request["origin"]["place"]["point"] = request["destination"]["point"]
+        with self.assertRaises(ValidationError):
+            PlanWalkingRoute.model_validate(request)
+
     def test_amap_empty_walking_result_keeps_no_route_or_guidance(self):
         # 高德成功响应但无paths仍属不可用；不能变成Demo、空路线或安全提示。
         provider = AmapWalking("fixture-key")

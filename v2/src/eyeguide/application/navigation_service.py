@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 from eyeguide.contracts.navigation import NavigationView, WalkingStepView, ProgressUpdate
 from eyeguide.domain.identity import IdentityError
-from eyeguide.domain.navigation import GeoPoint, WalkingRoute
+from eyeguide.domain.navigation import GeoPoint, WalkingRoute, Place
 from eyeguide.domain.navigation_progress import blocker, ProgressWindow
 from eyeguide.ports.navigation import WalkingMap
 from eyeguide.runtime.connection_admission import MessageAdmission, UserQuota
@@ -42,6 +42,8 @@ class RouteRecord:
     expires_mono: float
     expires_at: datetime
     automatic_enabled: bool = False
+    origin_place: Place | None = None
+    destination_place: Place | None = None
 
 
 class NavigationService:
@@ -172,10 +174,19 @@ class NavigationService:
                     raise IdentityError("BUSY", "路线配额已满", retryable=True)
                 record = RouteRecord(uuid4(), user_id, body.device_id, key, fingerprint, route,
                     body.origin.label, body.destination.name, body.origin.source, body.origin.observed_at,
-                    body.origin.accuracy_meters, "preview", 0, 0, self.clock.monotonic()+900, self._now()+timedelta(minutes=15))
+                    body.origin.accuracy_meters, "preview", 0, 0, self.clock.monotonic()+900, self._now()+timedelta(minutes=15),
+                    origin_place=self.selected_place(body.origin.place), destination_place=self.selected_place(body.destination))
                 records[record.route_id] = record
                 self._records = records
                 return record
+
+    @staticmethod
+    def selected_place(value):
+        if value is None:
+            return None
+        data = value.model_dump()
+        data["point"] = GeoPoint(**data["point"])
+        return Place(**data)
 
     def get(self, user_id, route_id):
         with self._lock:
@@ -291,6 +302,8 @@ class NavigationService:
         return NavigationView(route_id=record.route_id, revision=record.revision, state=record.state,
             provider=route.provider, is_demo=route.provider == "demo", origin_label=record.origin_label,
             destination_label=record.destination_label, origin=asdict(route.origin),
+            origin_place=asdict(record.origin_place) if record.origin_place else None,
+            destination_place=asdict(record.destination_place) if record.destination_place else None,
             destination=asdict(route.destination), distance_meters=route.distance_meters,
             duration_seconds=route.duration_seconds,
             steps=[WalkingStepView(instruction=step.instruction, distance_meters=step.distance_meters,

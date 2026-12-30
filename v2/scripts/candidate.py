@@ -248,6 +248,7 @@ async def start(args, root):
         app = create_app(navigation_service=navigation)
         listener = socket.socket(); listener.bind(("127.0.0.1", api_port))
         server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="warning", ws="websockets-sansio",
+            timeout_graceful_shutdown=10,
             ssl_certfile=str(cert), ssl_keyfile=str(key)))
         serving = asyncio.create_task(server.serve(sockets=[listener]))
         emit("loading_models")

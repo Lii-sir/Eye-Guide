@@ -395,7 +395,7 @@ fun NavigationScreen(
                     } else {
                         SelectedPlaceChip(
                             label = "已选起点",
-                            value = state.origin?.name,
+                            value = state.origin?.selectionSummary,
                             emptyHint = "尚未选择起点",
                         )
                         SearchField(true, state.originQuery, state.originCandidates, state.busy, onQuery, onSearch, onSelect)
@@ -419,7 +419,7 @@ fun NavigationScreen(
                     )
                     SelectedPlaceChip(
                         label = "已选目的地",
-                        value = state.destination?.name,
+                        value = state.destination?.selectionSummary,
                         emptyHint = "尚未选择目的地",
                     )
                     SearchField(false, state.destinationQuery, state.destinationCandidates, state.busy, onQuery, onSearch, onSelect)
@@ -452,6 +452,16 @@ fun NavigationScreen(
                     Text(
                         text = "${route.originLabel} → ${route.destinationLabel}",
                         style = MaterialTheme.typography.titleLarge,
+                    )
+                    Text(
+                        text = "起点：${route.originPlace?.selectionSummary ?: if (route.locationState == "manual") "${route.originLabel}；地点类型及地址未提供" else "${route.originLabel}；设备定位起点（非地点候选）"}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "目的地：${route.destinationPlace?.selectionSummary ?: "${route.destinationLabel}；地点类型及地址未提供"}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
                     FlowRow(
@@ -683,6 +693,25 @@ private fun SearchField(
     onSelect: (Boolean, MapPlace) -> Unit,
 ) {
     val name = if (origin) "起点" else "目的地"
+    var pendingPlace by remember(origin, query, candidates) { mutableStateOf<MapPlace?>(null) }
+    pendingPlace?.let { place ->
+        AlertDialog(
+            onDismissRequest = { pendingPlace = null },
+            title = { Text("确认$name") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(place.name, style = MaterialTheme.typography.titleMedium)
+                    Text(place.details)
+                    Text("请核对类型和地址。信息缺失时可返回换关键词搜索。")
+                }
+            },
+            confirmButton = { TextButton(enabled = !busy, onClick = {
+                pendingPlace = null
+                onSelect(origin, place)
+            }) { Text("确认选择此$name") } },
+            dismissButton = { TextButton(onClick = { pendingPlace = null }) { Text("返回比较候选") } },
+        )
+    }
     OutlinedTextField(
         value = query,
         onValueChange = { onQuery(origin, it) },
@@ -703,7 +732,7 @@ private fun SearchField(
 
     candidates.forEach { place ->
         OutlinedButton(
-            onClick = { onSelect(origin, place) },
+            onClick = { pendingPlace = place },
             enabled = !busy,
             shape = MaterialTheme.shapes.medium,
             modifier = Modifier
@@ -718,11 +747,11 @@ private fun SearchField(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
-                    text = "选择$name：${place.name}",
+                    text = "核对$name：${place.name}",
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Text(
-                    text = place.address,
+                    text = place.details,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

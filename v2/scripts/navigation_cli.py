@@ -96,7 +96,10 @@ def main():
                 if not result["items"]:
                     raise ValueError("no places")
                 for index, item in enumerate(result["items"], 1):
-                    print(f"{index}. {item['name']} {item['address']}")
+                    area = " ".join(dict.fromkeys(item.get(key) for key in ("province", "city", "district") if item.get(key)))
+                    print(f"{index}. {item['name']} | {item.get('type_name') or '类型未提供'} | "
+                          f"{area or '区域未提供'} | {item['address'] or '详细地址未提供'} | "
+                          f"来源：{item.get('provider') or '未提供'}")
                 selected = demo_index if args.demo_exercise else int(input("选择编号："))-1
                 if not 0 <= selected < len(result["items"]):
                     raise ValueError("invalid place selection")
@@ -104,7 +107,7 @@ def main():
             start = choose(args.origin, "起点", 0)
             destination = choose(args.destination, "目的地", 1)
             route = request("/api/v2/navigation/routes", {"device_id": device,
-                "origin": {"label": start["name"], "point": start["point"], "source": "manual"},
+                "origin": {"label": start["name"], "point": start["point"], "source": "manual", "place": start},
                 "destination": destination}, "POST", str(uuid4()))
             print(f"{'演示路线' if route['is_demo'] else '高德步行路线'}：{route['origin_label']} → {route['destination_label']}，"
                   f"约{route['distance_meters']:.0f}米，{len(route['steps'])}步。未验证无障碍通行。")

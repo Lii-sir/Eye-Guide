@@ -141,6 +141,7 @@ class NavigationController(
         destination = null, destinationCandidates = emptyList()) } }
     private fun editInputs(change: (NavigationUiState) -> NavigationUiState) {
         if (_state.value.route != null) return
+        speech.setNavigationToken(null)
         ++generation; job?.cancel(); pendingPlan = null
         _state.update { change(it).copy(busy = false, error = null) }
     }
@@ -152,6 +153,7 @@ class NavigationController(
         if (query.isBlank() || value.city.isBlank()) {
             _state.update { it.copy(error = "请填写城市和搜索关键词") }; return
         }
+        speech.setNavigationToken(null)
         work("正在搜索地点…", { search(origin) }) { token ->
             val results = api.searchPlaces(PlaceSearch(query.trim(), value.city.trim()))
             if (current(token)) _state.update { if (origin) it.copy(originCandidates = results.items,
@@ -163,10 +165,23 @@ class NavigationController(
 
     fun select(origin: Boolean, place: MapPlace) {
         if (_state.value.route != null) return
+        val candidates = if (origin) _state.value.originCandidates else _state.value.destinationCandidates
+        if (place !in candidates || _state.value.busy) {
+            _state.update { it.copy(error = "候选已改变，请重新搜索并确认具体地点") }; return
+        }
         if (origin) { location.cancel(); locationTimeout?.cancel(); ++locationGeneration }
         editInputs { if (origin) it.copy(origin = place, useDeviceOrigin = false, originCandidates = emptyList(),
             fix = null, locationStatus = "unavailable", locationAgeSeconds = null,
             message = "已选择手动起点") else it.copy(destination = place, destinationCandidates = emptyList(), message = "已选择目的地") }
+        val message = "已确认${if (origin) "起点" else "目的地"}：${place.selectionSummary}"
+        val token = "$generation:selected:${place.provider}:${place.placeId}"
+        speech.setNavigationToken(token)
+        val result = speech.speakNavigation(token, message, nowElapsedMs()+5_000)
+        _state.update { it.copy(message = message, speechMessage = when (result) {
+            NavigationSpeechResult.UNAVAILABLE -> "语音不可用，请核对显示的地点信息"
+            NavigationSpeechResult.MUTED -> "当前已静音，请核对显示的地点信息"
+            else -> null
+        }) }
     }
 
     fun useDeviceOrigin() {
@@ -231,13 +246,14 @@ class NavigationController(
                 _state.update { it.copy(error = "当前位置已失效或精度不足，请刷新或选择手动起点") }; return
             }
             fix.origin()
-        } else state.origin?.let { RouteOrigin(it.point, it.name) }
+        } else state.origin?.let { RouteOrigin(it.point, it.name, place = it) }
         val destination = state.destination
         val device = deviceId
         if (origin == null || destination == null || device == null) {
             _state.update { it.copy(error = "请连接服务并选择完整的起终点") }; return
         }
         val request = PlanWalkingRoute(device, origin, destination)
+        speech.setNavigationToken(null)
         val key = pendingPlan?.takeIf { it.first == request }?.second ?: UUID.randomUUID().toString()
         pendingPlan = request to key
         work("正在规划步行路线…", { plan() }) { token ->

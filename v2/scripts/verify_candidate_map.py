@@ -70,28 +70,42 @@ async def exercise(root):
                 timings[name+"_search_ms"] = round((time.monotonic()-start)*1000, 2)
                 if result.provider != "amap" or result.is_demo:
                     raise ValueError("unexpected map provider")
-                # 仅接受北京核心区域的两个公开车站，不盲取第一条或拿个人位置做样本。
+                # 类型/稳定ID/规范名称共同核对；名称含“地铁站”的旅舍不具备站点身份。
+                from eyeguide.domain.place_matching import normalized
                 matches = [item for item in result.items if name in item.name and "地铁" in item.name
+                    and item.provider == "amap" and item.kind == "metro_station" and item.type_code == "150500"
+                    and normalized(item.name) == normalized(name+"地铁站") and item.district
                     and item.point.coordinate_system == "gcj02"
                     and 116.38 < item.point.longitude < 116.44 and 39.89 < item.point.latitude < 39.93]
-                if not matches:
+                if len(matches) != 1:
                     raise ValueError("public landmark not found")
-                return matches[0]
+                selected = matches[0]
+                report[name+"_candidate"] = {"place_id": selected.place_id, "kind": selected.kind,
+                    "type_name": selected.type_name, "district": selected.district, "address": selected.address,
+                    "rank": result.items.index(selected)+1}
+                return selected
 
             origin = await station("王府井")
             # 避免瞬时测试请求触碰已有的每用户速率限制；不做自动重试或遍历POI。
             await asyncio.sleep(.55)
             destination = await station("东单")
             await asyncio.sleep(.55)
+            ambiguous = PlaceResults.model_validate(await request("POST", "/api/v2/navigation/places/search",
+                json={"keywords": "东单", "city": "北京市"}))
+            report["ambiguous_search"] = {"query": "东单", "candidate_count": len(ambiguous.items),
+                "kinds": sorted({item.kind for item in ambiguous.items}), "automatic_selection": False}
+            assert len(ambiguous.items) > 1
+            await asyncio.sleep(.55)
             report["stage"] = "walking_preview"
             start = time.monotonic()
             route = await request("POST", "/api/v2/navigation/routes", headers={"Idempotency-Key": str(uuid4())},
                 json={"device_id": device, "origin": {"label": origin.name, "source": "manual",
-                "point": origin.point.model_dump()}, "destination": destination.model_dump()})
+                "point": origin.point.model_dump(), "place": origin.model_dump()}, "destination": destination.model_dump()})
             timings["walking_preview_ms"] = round((time.monotonic()-start)*1000, 2)
             preview = NavigationView.model_validate(route)
             assert preview.provider == "amap" and not preview.is_demo and preview.state == "preview"
             assert preview.origin == origin.point and preview.destination == destination.point
+            assert preview.origin_place == origin and preview.destination_place == destination
             assert preview.progress_mode == "manual" and not preview.automatic_progress_available
             assert not preview.accessibility_verified and preview.distance_meters > 0
             assert all(step.target is None or step.target.coordinate_system == "gcj02" for step in preview.steps)
@@ -149,7 +163,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--exercise-public-route", action="store_true",
-                        help="明确执行王府井→东单公开地标API演练，调用2次搜索/1次步行，不代表实地导航")
+                        help="明确执行王府井→东单及东单歧义检索，调用3次搜索/1次步行，不代表实地导航")
     args = parser.parse_args()
     if not args.exercise_public_route:
         parser.error("请明确指定--exercise-public-route；不读取手机位置或默认为用户开始路线")
