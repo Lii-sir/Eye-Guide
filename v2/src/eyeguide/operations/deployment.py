@@ -171,19 +171,16 @@ def preflight(profile, *, check_connections=True):
             check("existing_demo_database", lambda: require(sqlite_summary(root / "demo.sqlite3")["revision"] == SCHEMA_REVISION),
                   "已有本机库需完整且迁移版本匹配；先备份、显式迁移，不覆盖原库")
     if profile == "local-real":
-        # 显式本机方案只读复用 V1；生产不会附加旧环境，也不默认选择 V1 模型。
-        sys.path.insert(0, str(PROJECT / "scripts"))
-        from run_real_demo import attach_ai_environment
-        ai = Path(os.environ.get("EYEGUIDE_AI_PYTHON", PROJECT.parent / "v1/.venv/Scripts/python.exe"))
-        check("compatible_ai_environment", lambda: attach_ai_environment(ai), "使用兼容 ABI 的 V2/.venv-service；只读附加 V1 AI 包")
+        from eyeguide.operations.assets import asset_path, require_ai_runtime
+        check("independent_ai_environment", require_ai_runtime, "使用按V2锁文件安装AI依赖的独立解释器")
         from eyeguide.adapters.depth_anything import DepthConfig
         from eyeguide.adapters.paddle_blind_road import BlindRoadConfig
         from eyeguide.entrypoints.api.vision_config import VisionConfig, warmup_shapes_from_environment, parallel_auxiliary_from_environment
-        legacy = PROJECT.parent / "v1"
-        vision = VisionConfig("yolo", str(legacy / "weights/yolo26n.pt"), os.environ.get("EYEGUIDE_MODEL_DEVICE", "cpu"),
-            blind_road=BlindRoadConfig(str(legacy / "models/blind_road_pp_mobileseg_tiny/model.pdparams"),
-                str(legacy / "models/blind_road_pp_mobileseg_tiny/pp_mobileseg_tiny_blind_road_512x512.yml"), str(legacy / ".tmp/PaddleSeg")),
-            depth=DepthConfig(str(legacy / "models/depth-anything-v2"), device=os.environ.get("EYEGUIDE_MODEL_DEVICE", "cpu"),
+        vision = VisionConfig("yolo", os.environ.get("EYEGUIDE_YOLO_WEIGHTS", str(asset_path("obstacles"))), os.environ.get("EYEGUIDE_MODEL_DEVICE", "cpu"),
+            blind_road=BlindRoadConfig(os.environ.get("EYEGUIDE_BLIND_ROAD_WEIGHTS", str(asset_path("blind_weights"))),
+                os.environ.get("EYEGUIDE_BLIND_ROAD_CONFIG", str(asset_path("blind_config"))),
+                os.environ.get("EYEGUIDE_PADDLESEG_ROOT", str(asset_path("paddleseg")))),
+            depth=DepthConfig(os.environ.get("EYEGUIDE_DEPTH_MODEL_DIR", str(asset_path("depth"))), device=os.environ.get("EYEGUIDE_MODEL_DEVICE", "cpu"),
                               max_input_edge=int(os.environ.get("EYEGUIDE_DEPTH_MAX_INPUT_EDGE", "0"))),
             warmup=True, warmup_shapes=warmup_shapes_from_environment())
         vision = replace(vision, parallel_auxiliary=parallel_auxiliary_from_environment(vision.blind_road, vision.depth))
@@ -200,7 +197,7 @@ def preflight(profile, *, check_connections=True):
             modules += ["torch", "transformers", "safetensors"]
         for name, path in assets:
             check("model_asset:" + name, lambda path=path: require(path.is_file()),
-                  "提供已批准的本地模型/配套配置或 PaddleSeg 源码；不下载、不复制 V1 权重")
+                  "配置已批准的独立模型/配套配置或PaddleSeg源码；不自动下载模型")
         for module in sorted(set(modules)):
             check("dependency:" + module, lambda module=module: require(importlib.util.find_spec(module)),
                   "在项目独立环境安装锁定的可选 AI 依赖；预检不会安装")

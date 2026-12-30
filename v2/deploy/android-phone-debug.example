@@ -30,7 +30,7 @@
 # 不替用户输入屏幕PIN、真实账号密码或改手机安全策略。
 #
 # 候选服务（新目录，真实IdP/PG/模型，私有地图配置，非生产公网）：
-# .\v2\.venv-service\Scripts\python.exe -B v2/scripts/candidate.py start --config v2/.local/private/candidate.env --run-dir v2/.local/candidates/PHONE-NEW
+# .\v2\.venv-runtime\Scripts\python.exe -B v2/scripts/candidate.py start --config v2/.local/private/candidate.env --run-dir v2/.local/candidates/PHONE-NEW
 # 等ready后：
 # .\v2\.venv\Scripts\python.exe -B v2/scripts/android_device.py forward --run-dir v2/.local/candidates/PHONE-NEW
 # 只转发API/IdP，不暴露PG；只复制重新序列化的公开CA，不复制server.key、口令文件或数据库。
@@ -53,10 +53,10 @@
 # 实际本轮结果看map-verification.json，并与手机/现场验收严格区分。
 #
 # 结束联调：
-# .\v2\.venv-service\Scripts\python.exe -B v2/scripts/candidate.py stop --run-dir v2/.local/candidates/PHONE-NEW
+# .\v2\.venv-runtime\Scripts\python.exe -B v2/scripts/candidate.py stop --run-dir v2/.local/candidates/PHONE-NEW
 # 拔USB后reverse失效，重连用forward重新建立。测试证书仅联调使用，由用户自行管理信任。
 # Windows电脑/原进程意外退出后，不要start到新目录导致手机CA和地址失效：
-# .\v2\.venv-service\Scripts\python.exe -B v2/scripts/resume_candidate.py --run-dir v2/.local/candidates/PHONE-NEW
+# .\v2\.venv-runtime\Scripts\python.exe -B v2/scripts/resume_candidate.py --run-dir v2/.local/candidates/PHONE-NEW
 # 仅恢复既有本机真实/禁用地图候选：检查旧CA未过期、配置及回环地址一致、端口空闲，
 # 复用原PG/realm/账户/CA/端口，无迁移、用户重新导入或证书重签；真实模型仅新进程加载一次。
 # 独占锁防止重复恢复，已占用端口拒绝接管；使用candidate.py stop关闭自己启动的进程。

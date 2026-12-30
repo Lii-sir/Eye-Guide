@@ -6,6 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "eyeguide-v2"
 version = "0.1.0"
 description = "EyeGuide V2 independent application"
+readme = "README.md"
 requires-python = ">=3.10,<3.12"
 dependencies = [
     "fastapi>=0.115,<1",
@@ -21,7 +22,7 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["httpx>=0.28,<1", "jsonschema>=4.23,<5"]
-# 固定为现有可复用环境的版本；未选 vision 时不安装 AI 依赖。
+# 独立环境按锁文件安装；未选vision时不安装AI依赖。
 vision = [
     "ultralytics==8.4.50",
     "torch==2.5.0",
@@ -33,9 +34,11 @@ vision = [
     "polars==1.40.1",
     "ultralytics-thop==2.0.19",
 ]
-# PaddleSeg 使用配置指定的本地源码，不自动克隆；本轮只读借用 V1 环境验证。
+# PaddleSeg使用资产清单指定的独立第三方源码；不自动克隆或附加其他Python环境。
 blind-road = [
     "paddlepaddle==3.2.2",
+    # Paddle在导入cpp_extension时需要运行时setuptools，不能依赖构建环境偶然提供。
+    "setuptools==81.0.0",
     "numpy==2.2.6",
     "opencv-python==4.13.0.92",
     "pyyaml>=6.0.3,<7",

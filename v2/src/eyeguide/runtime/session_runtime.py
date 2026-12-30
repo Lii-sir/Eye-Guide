@@ -19,47 +19,13 @@ ErrorFormatter = Callable[[FrameJob, Exception], dict]
 
 
 def _default_format_result(output: FrameOutput) -> dict:
-    """旧原型 V1 风格格式化器；新入口应显式传入 2.0 协议格式化器。"""
-    job = output.job
-    result = output.result
-    should_drop = is_stale(job.client_ts_ms, output.sent_ts_ms)
-    return {
-        "type": "frame.result",
-        "ok": True,
-        "seq": job.seq,
-        "payload": {
-            "frame_id": job.frame_id,
-            "client_ts": job.client_ts_ms,
-            "server_received_ts": job.received_ts_ms,
-            "server_sent_ts": output.sent_ts_ms,
-            "queue_mode": "single-slot-lifo",
-            "hazard_level": result.hazard_level,
-            "hazard_summary": result.hazard_summary,
-            "events": [],
-            "boxes": [],
-            "overlays": [],
-            "route": None,
-            "location": None,
-            "imu": None,
-            "frame_shape": None,
-            "backend": result.model_versions.get("backend", "fake"),
-            "timing": {
-                "infer_delay_ms": output.infer_delay_ms,
-                "result_age_ms": round(max(0.0, output.sent_ts_ms - job.client_ts_ms), 2),
-                "stale_after_ms": 500.0,
-                "should_drop": should_drop,
-            },
-        },
-    }
+    """嵌入/单元测试的中立结果；正式HTTP/WSS入口显式注入2.0协议格式化器。"""
+    return {"frame_id": output.job.frame_id, "seq": output.job.seq,
+            "hazard_level": output.result.hazard_level, "hazard_summary": output.result.hazard_summary}
 
 
 def _default_format_error(job: FrameJob, exc: Exception) -> dict:
-    return {
-        "type": "error",
-        "ok": False,
-        "payload": {"code": "FRAME_PROCESS_FAILED", "message": "Fake frame processing failed"},
-        "seq": job.seq,
-    }
+    return {"frame_id": job.frame_id, "seq": job.seq, "error": "FRAME_PROCESS_FAILED"}
 
 
 class SessionRuntime:

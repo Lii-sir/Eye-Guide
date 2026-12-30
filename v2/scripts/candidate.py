@@ -17,7 +17,7 @@ from urllib.parse import urlencode
 from urllib.parse import urlsplit, parse_qs
 from uuid import UUID, uuid4
 
-from run_real_demo import PROJECT, REPOSITORY, attach_ai_environment
+from run_real_demo import PROJECT, REPOSITORY, require_ai_runtime, asset_path
 
 
 def write_json(path, value):
@@ -45,12 +45,12 @@ def record(root):
 def configure(args, root, api_port):
     from eyeguide.operations.deployment import load_configuration
     load_configuration(args.config)
-    path_keys = ("AI_PYTHON", "YOLO_WEIGHTS", "BLIND_ROAD_WEIGHTS", "BLIND_ROAD_CONFIG", "PADDLESEG_ROOT", "DEPTH_MODEL_DIR")
+    path_keys = ("YOLO_WEIGHTS", "BLIND_ROAD_WEIGHTS", "BLIND_ROAD_CONFIG", "PADDLESEG_ROOT", "DEPTH_MODEL_DIR")
     for name in path_keys:
         key = "EYEGUIDE_"+name
         path = Path(os.environ[key])
-        os.environ[key] = str((REPOSITORY/path).resolve() if not path.is_absolute() else path.resolve())
-    attach_ai_environment(Path(os.environ["EYEGUIDE_AI_PYTHON"]))
+        os.environ[key] = str((PROJECT/path).resolve() if not path.is_absolute() else path.resolve())
+    require_ai_runtime()
     from run_service import configure_runtime
     configure_runtime(root)
     # 覆盖本进程继承的外部目标；候选不接受已有数据库/issuer/监听地址。
@@ -141,8 +141,7 @@ async def verify(state, root, credentials, emit):
         stream = await Stream().open(api, auth, SimpleNamespace(base=state["api_base"]), context, response.json()["device_id"])
         outcomes = []
         try:
-            sources = [REPOSITORY/"v1/.venv/Lib/site-packages/ultralytics/assets/bus.jpg",
-                REPOSITORY/"v1/datasets/blind_road_paddleseg/images/val/-_-_71_005_jpeg_jpg.rf.246c07c2774a6810477993017494476e.jpg"]
+            sources = [asset_path("obstacle_sample"), asset_path("blind_sample")]
             for index, source in enumerate(sources):
                 await stream.frame(source)
                 result = await stream.receive()
@@ -320,7 +319,7 @@ def control(args):
         for line in (root/"service.env").read_text(encoding="utf-8").splitlines():
             key, separator, value = line.partition("=")
             if separator: values[key] = value
-        attach_ai_environment(Path(values["EYEGUIDE_AI_PYTHON"]))
+        require_ai_runtime()
         def emit(phase, extra=None): print(json.dumps({"phase": phase, **(extra or {})}, ensure_ascii=False))
         asyncio.run(verify(state, root, json.loads((root/"synthetic-user.json").read_text(encoding="utf-8")), emit))
         return 0

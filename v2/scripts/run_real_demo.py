@@ -1,4 +1,4 @@
-"""本机真实三模型 HTTPS 服务；只读复用同 ABI AI 包，后端依赖来自 V2。"""
+"""本机真实三模型HTTPS服务；依赖和资产均来自独立V2边界。"""
 
 from contextlib import contextmanager
 from dataclasses import replace
@@ -7,7 +7,6 @@ import json
 import logging
 import os
 from pathlib import Path
-import subprocess
 import sys
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -15,31 +14,19 @@ REPOSITORY = PROJECT.parent
 sys.path.insert(0, str(PROJECT / "src"))
 sys.dont_write_bytecode = True
 os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-
-
-def attach_ai_environment(ai_python: Path):
-    info = json.loads(subprocess.check_output([str(ai_python), "-B", "-c",
-        "import json,sys,sysconfig; print(json.dumps(dict(version=list(sys.version_info[:2]),site=sysconfig.get_paths()['purelib'])))"], text=True))
-    if tuple(info["version"]) != sys.version_info[:2]:
-        raise ValueError("服务和 AI 解释器 ABI 不同，请先运行 prepare_service_runtime.ps1，再使用 V2/.venv-service")
-    site = Path(info["site"]).resolve()
-    if not site.is_dir():
-        raise ValueError("AI 包目录不存在")
-    # 后端环境优先；只附加 AI 包目录，不执行旧环境 .pth，不加载 V1 同名应用包。
-    if str(site) not in sys.path:
-        sys.path.append(str(site))
+from eyeguide.operations.assets import asset_path, require_ai_runtime
 
 
 @contextmanager
-def service_environment(directory: Path, *, ai_python: Path, device="cpu", ttl_ms=500,
+def service_environment(directory: Path, *, ai_python: Path | None = None, device="cpu", ttl_ms=500,
                         yolo_weights=None, blind_weights=None, blind_config=None, paddleseg_root=None, depth_dir=None,
                         depth_max_input_edge=None, test_identity_minutes=20, parallel_auxiliary=None):
-    attach_ai_environment(ai_python)
+    require_ai_runtime(ai_python)
     log = logging.getLogger("eyeguide.runtime.inference_worker")
     if not log.handlers:
         log.addHandler(logging.StreamHandler(sys.stderr))
     log.setLevel(logging.INFO)
-    import uvicorn  # 验证在附加路径后仍优先使用新后端环境。
+    import uvicorn
     from run_fake_demo import demo_environment
     from eyeguide.adapters.depth_anything import DepthConfig
     from eyeguide.adapters.paddle_blind_road import BlindRoadConfig
@@ -48,11 +35,11 @@ def service_environment(directory: Path, *, ai_python: Path, device="cpu", ttl_m
     from eyeguide.entrypoints.api.vision_config import VisionConfig, warmup_shapes_from_environment, parallel_auxiliary_from_environment
     from eyeguide.entrypoints.replay_obstacles import file_sha256
 
-    yolo_weights = Path(yolo_weights or REPOSITORY / "v1/weights/yolo26n.pt").resolve()
-    blind_weights = Path(blind_weights or REPOSITORY / "v1/models/blind_road_pp_mobileseg_tiny/model.pdparams").resolve()
-    blind_config = Path(blind_config or blind_weights.parent / "pp_mobileseg_tiny_blind_road_512x512.yml").resolve()
-    paddleseg_root = Path(paddleseg_root or REPOSITORY / "v1/.tmp/PaddleSeg").resolve()
-    depth_dir = Path(depth_dir or REPOSITORY / "v1/models/depth-anything-v2").resolve()
+    yolo_weights = Path(yolo_weights or os.environ.get("EYEGUIDE_YOLO_WEIGHTS", asset_path("obstacles"))).resolve()
+    blind_weights = Path(blind_weights or os.environ.get("EYEGUIDE_BLIND_ROAD_WEIGHTS", asset_path("blind_weights"))).resolve()
+    blind_config = Path(blind_config or os.environ.get("EYEGUIDE_BLIND_ROAD_CONFIG", asset_path("blind_config"))).resolve()
+    paddleseg_root = Path(paddleseg_root or os.environ.get("EYEGUIDE_PADDLESEG_ROOT", asset_path("paddleseg"))).resolve()
+    depth_dir = Path(depth_dir or os.environ.get("EYEGUIDE_DEPTH_MODEL_DIR", asset_path("depth"))).resolve()
     version = lambda path: "sha256:" + file_sha256(path)[:16] if path.is_file() else "missing"
     config = VisionConfig("yolo", str(yolo_weights), device, version(yolo_weights),
         blind_road=BlindRoadConfig(str(blind_weights), str(blind_config), str(paddleseg_root),
@@ -84,7 +71,7 @@ def main():
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ai-python", type=Path, default=REPOSITORY / "v1/.venv/Scripts/python.exe")
+    parser.add_argument("--ai-python", type=Path, default=Path(sys.executable), help="仅允许当前独立V2解释器，不附加其他环境")
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--parallel-auxiliary", action=argparse.BooleanOptionalAction, default=None,
                         help="CPU盲道与CUDA深度同帧重叠；默认auto，--no-parallel-auxiliary用于串行对照")

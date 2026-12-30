@@ -1,11 +1,11 @@
-# 从 v2/ 使用的变量清单，不自动加载；不复制或下载 V1 模型。
+# 从 v2/ 使用的变量清单，不自动加载；读取已登记的独立资产。
 # 盲道单独模式用 blind-road；与现有障碍物模型同一工作器运行时改成 yolo，
 # 并同时配置 vision-local.example 中的 YOLO 参数。
 EYEGUIDE_VISION_BACKEND=blind-road
 EYEGUIDE_BLIND_ROAD_ENABLED=true
-EYEGUIDE_BLIND_ROAD_WEIGHTS=../v1/models/blind_road_pp_mobileseg_tiny/model.pdparams
-EYEGUIDE_BLIND_ROAD_CONFIG=../v1/models/blind_road_pp_mobileseg_tiny/pp_mobileseg_tiny_blind_road_512x512.yml
-EYEGUIDE_PADDLESEG_ROOT=../v1/.tmp/PaddleSeg
+EYEGUIDE_BLIND_ROAD_WEIGHTS=.local/assets/models/blind-road/model.pdparams
+EYEGUIDE_BLIND_ROAD_CONFIG=.local/assets/models/blind-road/inference.yml
+EYEGUIDE_PADDLESEG_ROOT=.local/assets/vendor/PaddleSeg
 EYEGUIDE_BLIND_ROAD_DEVICE=cpu
 EYEGUIDE_BLIND_ROAD_VERSION=sha256:aae4c192475b44b8
 EYEGUIDE_BLIND_ROAD_ROI_TOP=0.42
@@ -14,6 +14,5 @@ EYEGUIDE_BLIND_ROAD_MIN_AREA_RATIO=0.015
 # 固定核实项：背景 0、盲道 1；RGB / 255；512x512；
 # mean [0.485,0.456,0.406]，std [0.229,0.224,0.225]（读取配套 val Normalize）。
 # 权重 SHA-256: aae4c192475b44b805eaf59c64937a1d7352bfbdc5edcc8ae96781ecaaa565d0
-# 配置 SHA-256: 854b9d0df47a1fbb5f720f88e986f639d755433d35a226b574680f6c4b89dbce
 # 本地 PaddleSeg HEAD: 3c4db66de1d9d59d0628ed87590b6308a2f4aa2a
 # direction/blocked 暂保持 unknown/None，不从分割推断通行或占用。

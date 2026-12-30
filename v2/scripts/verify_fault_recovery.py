@@ -16,7 +16,8 @@ import sys
 import time
 from uuid import uuid4
 
-from run_real_demo import PROJECT, REPOSITORY, attach_ai_environment, service_environment
+from run_real_demo import PROJECT, REPOSITORY, require_ai_runtime, service_environment
+from eyeguide.operations.assets import asset_path
 
 
 @dataclass
@@ -377,13 +378,13 @@ def main():
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"): stream.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ai-python", type=Path, default=REPOSITORY/"v1/.venv/Scripts/python.exe")
+    parser.add_argument("--ai-python", type=Path, default=Path(sys.executable))
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--scenario", choices=("all", "worker", "service"), default="all")
-    parser.add_argument("--source", type=Path, default=REPOSITORY/"v1/.venv/Lib/site-packages/ultralytics/assets/bus.jpg")
+    parser.add_argument("--source", type=Path, default=asset_path("obstacle_sample"))
     parser.add_argument("--output-dir", type=Path)
     args = parser.parse_args()
-    attach_ai_environment(args.ai_python)
+    require_ai_runtime(args.ai_python)
     directory = (args.output_dir or PROJECT/".local/fault-recovery"/uuid4().hex[:10]).resolve()
     if not directory.is_relative_to((PROJECT/".local").resolve()) or directory.exists():
         parser.error("输出必须是v2/.local下的新目录")

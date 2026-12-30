@@ -12,7 +12,8 @@ import threading
 import time
 from uuid import uuid4
 
-from run_real_demo import PROJECT, REPOSITORY, attach_ai_environment, service_environment
+from run_real_demo import PROJECT, REPOSITORY, require_ai_runtime, service_environment
+from eyeguide.operations.assets import asset_path
 
 
 async def verify(args, app, base, ssl_context, directory, emit):
@@ -164,7 +165,7 @@ def main():
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ai-python", type=Path, default=REPOSITORY / "v1/.venv/Scripts/python.exe")
+    parser.add_argument("--ai-python", type=Path, default=Path(sys.executable))
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--depth-max-input-edge", type=int, default=0, help="0 为基线；518 显式限制深度输入长边")
     parser.add_argument("--result-ttl-ms", type=float, default=500)
@@ -172,12 +173,12 @@ def main():
     parser.add_argument("--allow-expired", action="store_true", help="测量模式保留过期失败，不伪报实时通过")
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--source", type=Path, nargs="+", default=[
-        REPOSITORY / "v1/.venv/Lib/site-packages/ultralytics/assets/bus.jpg",
-        REPOSITORY / "v1/datasets/blind_road_paddleseg/images/val/-_-_71_005_jpeg_jpg.rf.246c07c2774a6810477993017494476e.jpg"])
+        asset_path("obstacle_sample"),
+        asset_path("blind_sample")])
     args = parser.parse_args()
     if not 1 <= len(args.source) <= 2 or not 0 < args.result_ttl_ms <= 30000 or not 1 <= args.repeat <= 3:
         parser.error("最多两张本地样例，TTL 需在 0—30000ms 内")
-    attach_ai_environment(args.ai_python)
+    require_ai_runtime(args.ai_python)
     import uvicorn
     directory = (args.output_dir or PROJECT / ".local/real-e2e" / uuid4().hex[:12]).resolve()
     if not directory.is_relative_to((PROJECT / ".local").resolve()) or directory.exists():

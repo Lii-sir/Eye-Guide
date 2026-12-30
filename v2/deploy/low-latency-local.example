@@ -3,7 +3,7 @@
 # 14 像素 patch 对齐会有少量比例舍入；无裁剪、不改变 bbox/掩码坐标、不输出米数。
 EYEGUIDE_DEPTH_MAX_INPUT_EDGE=518
 # 500ms TTL 不变；样例对照不能代替真实手机/场景质量验收。
-# 真实服务: .\v2\.venv-service\Scripts\python.exe -B v2/scripts/run_real_demo.py --device cuda:0 --depth-max-input-edge 518
-# 对照回放: .\v2\.venv-service\Scripts\python.exe -B v2/scripts/verify_real_e2e.py --device cuda:0 --depth-max-input-edge 518 --repeat 2 --allow-expired
+# 真实服务: .\v2\.venv-runtime\Scripts\python.exe -B v2/scripts/run_real_demo.py --device cuda:0 --depth-max-input-edge 518
+# 对照回放: .\v2\.venv-runtime\Scripts\python.exe -B v2/scripts/verify_real_e2e.py --device cuda:0 --depth-max-input-edge 518 --repeat 2 --allow-expired
 # Android 上传尺寸默认不降低；仅试验时在 v2/android 显式构建:
 # .\gradlew.bat :app:assembleDebug -PeyeguideCaptureMaxEdge=960

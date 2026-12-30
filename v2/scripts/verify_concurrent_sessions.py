@@ -18,7 +18,8 @@ import threading
 import time
 from uuid import uuid4
 
-from run_real_demo import PROJECT, REPOSITORY, attach_ai_environment, service_environment
+from run_real_demo import PROJECT, REPOSITORY, require_ai_runtime, service_environment
+from eyeguide.operations.assets import asset_path
 
 BOUNDS = (100, 250, 500, 750, 1000, 2000, 5000, 20000)
 
@@ -425,17 +426,17 @@ def main():
     parser.add_argument("--parallel-auxiliary", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--gpu-index", type=int, default=0)
     parser.add_argument("--depth-max-input-edge", type=int, default=0)
-    parser.add_argument("--ai-python", type=Path, default=REPOSITORY / "v1/.venv/Scripts/python.exe")
+    parser.add_argument("--ai-python", type=Path, default=Path(sys.executable))
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--source", type=Path, nargs="+", default=[
-        REPOSITORY / "v1/.venv/Lib/site-packages/ultralytics/assets/bus.jpg",
-        REPOSITORY / "v1/datasets/blind_road_paddleseg/images/val/-_-_71_005_jpeg_jpg.rf.246c07c2774a6810477993017494476e.jpg"])
+        asset_path("obstacle_sample"),
+        asset_path("blind_sample")])
     args = parser.parse_args()
     if (not 5 <= args.duration <= 7200 or not 2 <= args.interrupt_every <= 7200 or not 1 <= args.gap <= 10
             or not 0 < args.fps <= 5 or not 1 <= len(args.source) <= 2):
         parser.error("时长5—7200秒、断连周期2—7200秒、间隔1—10秒、单用户FPS(0,5]、最多两样本")
     if args.mode == "real":
-        attach_ai_environment(args.ai_python)
+        require_ai_runtime(args.ai_python)
     import uvicorn
     from run_fake_demo import demo_environment
     directory = (args.output_dir or PROJECT / ".local/concurrent" / uuid4().hex[:12]).resolve()

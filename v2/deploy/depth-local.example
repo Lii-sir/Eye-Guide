@@ -2,7 +2,7 @@
 # depth 单独模式；与 YOLO/盲道联合时用对应后端并保留本开关。
 EYEGUIDE_VISION_BACKEND=depth
 EYEGUIDE_DEPTH_ENABLED=true
-EYEGUIDE_DEPTH_MODEL_DIR=../v1/models/depth-anything-v2
+EYEGUIDE_DEPTH_MODEL_DIR=.local/assets/models/depth-anything-v2
 EYEGUIDE_DEPTH_DEVICE=cpu
 EYEGUIDE_DEPTH_VERSION=sha256:e990eb82fbf11b05
 # 开发冷启动验证期限；不放宽既有实时 TTL，也不代表实时性能达标。
@@ -11,6 +11,5 @@ EYEGUIDE_INFERENCE_TIMEOUT_SECONDS=30
 # 本地配置为 metric/max_depth=20，当前场景无标定，不输出米数。
 # 对外仅本帧 min-max 相对值：0 近、1 远，不跨帧比较；distance_meters 不填。
 # 权重 SHA-256: e990eb82fbf11b05b7813261196a2b841bdcf5a05f64396724a8987fa90504a3
-# config SHA-256: 0989d66a513d5bb064270ad43a8a2e7671bdc30d51a6984374995df660d1819e
-# preprocessor SHA-256: 096d59a2a182bb4cc915b4e3198bc1db8ebef0ead5a5bdaf00341d38de6cad77
+# 配置由已批准源配置独立登记，去除_name_or_path；不套用历史文件的字节哈希。
 # DPT RGB /255 + ImageNet Normalize；参考尺寸 518，保长宽比，14 倍数。

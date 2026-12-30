@@ -8,23 +8,24 @@ from pathlib import Path
 import sys
 from uuid import uuid4
 
-from run_real_demo import PROJECT, REPOSITORY, attach_ai_environment
+from run_real_demo import PROJECT, REPOSITORY, require_ai_runtime
+from eyeguide.operations.assets import asset_path
 
 
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ai-python", type=Path, default=REPOSITORY / "v1/.venv/Scripts/python.exe")
+    parser.add_argument("--ai-python", type=Path, default=Path(sys.executable))
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--output-dir", type=Path)
-    parser.add_argument("--yolo-weights", type=Path, default=REPOSITORY / "v1/weights/yolo26n.pt")
-    parser.add_argument("--blind-dir", type=Path, default=REPOSITORY / "v1/models/blind_road_pp_mobileseg_tiny")
-    parser.add_argument("--paddleseg-root", type=Path, default=REPOSITORY / "v1/.tmp/PaddleSeg")
-    parser.add_argument("--depth-dir", type=Path, default=REPOSITORY / "v1/models/depth-anything-v2")
+    parser.add_argument("--yolo-weights", type=Path, default=asset_path("obstacles"))
+    parser.add_argument("--blind-dir", type=Path, default=asset_path("blind_dir"))
+    parser.add_argument("--paddleseg-root", type=Path, default=asset_path("paddleseg"))
+    parser.add_argument("--depth-dir", type=Path, default=asset_path("depth"))
     parser.add_argument("--source", type=Path, nargs="+", default=[
-        REPOSITORY / "v1/.venv/Lib/site-packages/ultralytics/assets/bus.jpg",
-        REPOSITORY / "v1/datasets/blind_road_paddleseg/images/val/-_-_71_005_jpeg_jpg.rf.246c07c2774a6810477993017494476e.jpg"])
+        asset_path("obstacle_sample"),
+        asset_path("blind_sample")])
     args = parser.parse_args()
     if not args.device.startswith("cuda:") or not 1 <= len(args.source) <= 2:
         parser.error("本检查仅CPU盲道+CUDA深度，最多2张本地图片")
@@ -37,7 +38,7 @@ def main():
         path = directory / "cache" / folder; path.mkdir(parents=True, exist_ok=True); os.environ[name] = str(path)
     os.environ["YOLO_AUTOINSTALL"] = "false"
     os.environ["YOLO_OFFLINE"] = "true"
-    attach_ai_environment(args.ai_python)
+    require_ai_runtime(args.ai_python)
     import numpy as np
     from eyeguide.adapters.depth_anything import DepthConfig
     from eyeguide.adapters.paddle_blind_road import BlindRoadConfig
@@ -47,7 +48,7 @@ def main():
     from eyeguide.entrypoints.replay_obstacles import local_frames
     config = VisionConfig("yolo", str(args.yolo_weights.resolve()), args.device,
         blind_road=BlindRoadConfig(str((args.blind_dir/"model.pdparams").resolve()),
-            str((args.blind_dir/"pp_mobileseg_tiny_blind_road_512x512.yml").resolve()), str(args.paddleseg_root.resolve()), include_mask=True),
+            str((args.blind_dir/"inference.yml").resolve()), str(args.paddleseg_root.resolve()), include_mask=True),
         depth=DepthConfig(str(args.depth_dir.resolve()), args.device, include_map=True, max_input_edge=518),
         fusion=FusionConfig(enabled=True), warmup=True)
     serial = build_worker_pipeline(config)

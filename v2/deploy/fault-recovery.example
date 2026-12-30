@@ -5,7 +5,7 @@
 # 要求已有兼容V2服务/AI环境（包含test HTTP客户端与既有AI依赖中的psutil），不自动安装。
 #
 # 仓库根目录，输出必须为v2/.local下的新目录；只读现有批准的模型和一张本地图片：
-# .\v2\.venv-service\Scripts\python.exe -B v2/scripts/verify_fault_recovery.py --output-dir v2/.local/fault-recovery/NEW
+# .\v2\.venv-runtime\Scripts\python.exe -B v2/scripts/verify_fault_recovery.py --output-dir v2/.local/fault-recovery/NEW
 # --scenario worker / service 可单独复查，不做长测。
 # --device cuda:0（默认）、--ai-python 已有兼容解释器、--source 已批准本地图片。
 #

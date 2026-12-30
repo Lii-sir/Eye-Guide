@@ -1,35 +1,10 @@
 /*
 !/.gitignore
-!/v1/
+!/README.md
 !/v2/
 
-/v1/*
-!/v1/app.py
-!/v1/pyproject.toml
-!/v1/requirements.txt
-!/v1/uv.lock
-!/v1/eyeguide/
-!/v1/mobile-web/
-!/v1/packaging/
-!/v1/scripts/
-
-/v1/eyeguide/**
-!/v1/eyeguide/**/
-!/v1/eyeguide/**/*.py
-/v1/mobile-web/**
-!/v1/mobile-web/*.js
-!/v1/mobile-web/*.html
-!/v1/mobile-web/*.css
-/v1/packaging/**
-!/v1/packaging/*.py
-!/v1/packaging/*.ps1
-!/v1/packaging/*.spec
-!/v1/packaging/*.iss
-/v1/scripts/**
-!/v1/scripts/*.py
-!/v1/scripts/*.ps1
-
 /v2/*
+!/v2/README.md
 !/v2/pyproject.toml
 !/v2/uv.lock
 !/v2/src/
@@ -81,6 +56,7 @@
 !/v2/android/gradlew
 !/v2/android/gradlew.bat
 !/v2/android/.gitattributes
+!/v2/android/README.md
 !/v2/android/**/*.example
 
 **/__pycache__/

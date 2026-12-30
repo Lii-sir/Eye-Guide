@@ -1,4 +1,4 @@
-"""只读借用兼容的 Paddle 解释器运行 V2；不导入 V1 同名包。"""
+"""使用独立V2解释器和显式本地资产执行回放，不附加其他应用环境。"""
 
 import os
 from pathlib import Path

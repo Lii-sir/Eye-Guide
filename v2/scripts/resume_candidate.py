@@ -62,8 +62,8 @@ async def resume(root):
     if (root/"stop.request").exists():
         raise ValueError("stop was explicitly requested; operator review required")
     os.environ.update(values)
-    from run_real_demo import attach_ai_environment
-    attach_ai_environment(Path(values["EYEGUIDE_AI_PYTHON"]))
+    from eyeguide.operations.assets import require_ai_runtime
+    require_ai_runtime()
     from run_service import configure_runtime
     configure_runtime(root)
     binaries = PROJECT/".local/postgresql/17.12-4/runtime/pgsql/bin"

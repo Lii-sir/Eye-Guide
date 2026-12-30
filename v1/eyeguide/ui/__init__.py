@@ -1,2 +1,0 @@
-"""Desktop user interface."""
-

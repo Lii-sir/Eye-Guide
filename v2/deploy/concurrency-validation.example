@@ -1,6 +1,6 @@
 # 本机隔离验收；不是生产身份、Android实机或现场安全结论。
 # 仓库根目录，原规划2小时一轮；500ms固定，不提供延长帧TTL的选项。
-# .\v2\.venv-service\Scripts\python.exe -B v2/scripts/verify_concurrent_sessions.py --mode real --duration 7200 --interrupt-every 1800 --gap 3 --fps 5 --device cuda:0 --depth-max-input-edge 518 --output-dir v2/.local/concurrent/NEW
+# .\v2\.venv-runtime\Scripts\python.exe -B v2/scripts/verify_concurrent_sessions.py --mode real --duration 7200 --interrupt-every 1800 --gap 3 --fps 5 --device cuda:0 --depth-max-input-edge 518 --output-dir v2/.local/concurrent/NEW
 # 新目录必须在v2/.local；既有权重只读。518为显式已交付选项，默认0不缩小深度输入。
 # 每30分钟A交替断连/停止并重建，B持续上传；不改系统网络、不强杀GPU，不重复做压力阶梯。
 # 同一参数短Fake只验协议/脚本，不用于推断真实容量：

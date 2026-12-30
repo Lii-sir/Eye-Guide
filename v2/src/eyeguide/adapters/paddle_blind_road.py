@@ -70,7 +70,7 @@ class PaddleBlindRoadSegmenter:
             self._info = ModelInfo(self._info.name, cfg.version, False, "local_asset_missing")
             return
         try:
-            # 本地源码只读；运行缓存归 V2，且不允许当前进程生成 V1 .pyc。
+            # 只读加载已登记的第三方源码；运行缓存归V2，不在资产目录生成.pyc。
             sys.dont_write_bytecode = True
             cache = Path(os.environ.get("EYEGUIDE_CACHE_DIR", Path(__file__).resolve().parents[3] / ".local")) / "paddle"
             cache.mkdir(parents=True, exist_ok=True)

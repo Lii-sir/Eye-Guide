@@ -1,11 +1,11 @@
 # 本机候选统一入口：真实PG(业务/IdP各自新库)+真实Keycloak+真实三模型+同一预检/诊断。
-# 运行环境：项目.venv-service Python3.10；依赖锁不变，只读兼容AI环境。
+# 运行环境：项目.venv-runtime Python3.10；依赖锁不变，独立安装全部所需AI依赖。
 # 已准备资源直接复用，不重复下载/安装/跑故障、压力或备份矩阵：
 # PostgreSQL17.12工具、Keycloak26.8.4、Temurin25.0.5.1+2及批准模型路径见candidate.env.example。
 #
-# 1 启动，必须全新目录，前台监督；默认地图disabled，不复制V1资产：
-# .\v2\.venv-service\Scripts\python.exe -B v2/scripts/candidate.py start --run-dir v2/.local/candidates/NEW
-# 可用--config 私有.env指定其他批准本地模型/设备；资产相对路径从仓库根解析。
+# 1 启动，必须全新目录，前台监督；默认地图disabled，从独立资产清单读取模型：
+# .\v2\.venv-runtime\Scripts\python.exe -B v2/scripts/candidate.py start --run-dir v2/.local/candidates/NEW
+# 可用--config 私有.env指定其他批准本地模型/设备；资产相对路径从v2项目目录解析。
 # --pg-bin / --keycloak / --java可指定已有批准工具。入口不安装工具、不连接已有PG/IdP。
 # 只在v2/.local/candidates内建私有目录，覆盖本进程继承的数据库/issuer/监听目标。
 # 启动顺序：共享依赖/资产检查→PG TLS/新库/角色/迁移→Keycloak独立PG库→
@@ -13,11 +13,11 @@
 # 未到ready不启动采集。加载/预热失败明确failed并回滚本轮自有资源，不回退Fake。
 #
 # 2 另一个终端看状态，共用diagnose_service，检查API健康/模型与PG就绪、IdP HTTPS：
-# .\v2\.venv-service\Scripts\python.exe -B v2/scripts/candidate.py status --run-dir v2/.local/candidates/NEW
+# .\v2\.venv-runtime\Scripts\python.exe -B v2/scripts/candidate.py status --run-dir v2/.local/candidates/NEW
 # 模型就绪不代表每帧都在500ms内；healthz不替代readyz。status显示verification独立结果。
 #
 # 3 必要时做一次组合验收；正常使用不循环运行、不做基准：
-# .\v2\.venv-service\Scripts\python.exe -B v2/scripts/candidate.py verify --run-dir v2/.local/candidates/NEW
+# .\v2\.venv-runtime\Scripts\python.exe -B v2/scripts/candidate.py verify --run-dir v2/.local/candidates/NEW
 # 标准真实IdP Code+S256 PKCE合成用户→/me→真实PG会话→两张本地样本真实三模型→停止/摘要。
 # 验证器只对自己创建的合成用户模拟浏览器HTTP表单，不是password grant或伪签JWT。
 # 500ms不变，过期/未知不播报，不把相对深度当米数；encoded_to_result不是手机采集时延。
@@ -25,7 +25,7 @@
 # 也可start --verify就绪后做一次验收并保持运行；默认分开verify，便于只定向复查客户端。
 #
 # 4 统一停止（或启动终端Ctrl+C）：
-# .\v2\.venv-service\Scripts\python.exe -B v2/scripts/candidate.py stop --run-dir v2/.local/candidates/NEW
+# .\v2\.venv-runtime\Scripts\python.exe -B v2/scripts/candidate.py stop --run-dir v2/.local/candidates/NEW
 # 私有stop.request由原监督进程消费：API/真实推理与摘要收尾→IdP→PG。
 # 不开放管理HTTP接口、不按进程名杀进程；确认stopped/owned_services_stopped=true/无cleanup_errors。
 # stop最多等待45秒，超时只报告pending，不假报已停止；初始化期间会等待当前有限启动步骤收尾。

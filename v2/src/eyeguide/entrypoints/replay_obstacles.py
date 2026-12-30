@@ -162,7 +162,7 @@ def main(argv=None):
     local.mkdir(parents=True, exist_ok=True)
     for name in ("ultralytics", "matplotlib", "torch", "cuda"):
         (local / name).mkdir(parents=True, exist_ok=True)
-    # 防止只读借用旧解释器时，库的自动安装、缓存或配置写入 V1。
+    # 将第三方库缓存定向V2目录，并关闭推理时自动安装依赖。
     for key, value in {"YOLO_CONFIG_DIR": str(local / "ultralytics"), "MPLCONFIGDIR": str(local / "matplotlib"),
                        "TORCH_HOME": str(local / "torch"), "YOLO_AUTOINSTALL": "false", "YOLO_OFFLINE": "true",
                        "CUDA_CACHE_PATH": str(local / "cuda"),

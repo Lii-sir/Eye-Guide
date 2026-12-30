@@ -58,7 +58,6 @@ def main():
         if args.profile == "local-real":
             from run_real_demo import service_environment
             environment = service_environment(root,
-                ai_python=Path(os.environ.get("EYEGUIDE_AI_PYTHON", PROJECT.parent / "v1/.venv/Scripts/python.exe")).resolve(),
                 device=os.environ.get("EYEGUIDE_MODEL_DEVICE", "cpu"))
         else:
             from run_fake_demo import demo_environment

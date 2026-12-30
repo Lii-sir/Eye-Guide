@@ -1,0 +1,30 @@
+# V2独立交付与历史恢复边界
+#
+# 当前分支只交付V2；V1源码可从完整快照0794258893cd997e34f2d3e32df0af35a66d6fb3恢复。
+# 本机另保留archive/v1-final-2026-12-30与原始archive/v1-2026-10-27，均不重写/删除。
+# 61个旧跟踪文件逐一核对Git对象后才移除；未跟踪权重、数据、环境和私人文档不删除。
+# 恢复仅在新的空目录：git worktree add --detach <NEW_DIR> 0794258893cd997e34f2d3e32df0af35a66d6fb3
+#
+# 运行时不附加其他环境的site-packages，也不寻找历史模型路径。
+# Windows从v2执行：.\scripts\prepare_service_runtime.ps1 -Python 3.10
+# 全量环境为.venv-runtime；BackendOnly使用独立.venv-backend。两者均按uv.lock安装。
+# Paddle的运行时setuptools已显式锁定，不能靠构建隔离环境或别的项目偶然提供。
+#
+# register_model_assets.py接收明确批准的源模型/配套配置/第三方PaddleSeg目录；没有历史目录默认值。
+# 权重同盘硬链接，不移动、不重新下载、不自动复制；不能写入共享权重，应登记新版本目录。
+# JSON/YAML配置独立生成，训练数据根和远程pretrained项不进入推理配置。
+# PaddleSeg包+Apache-2.0 LICENSE登记到V2 vendor目录；它是独立第三方依赖，不是旧应用源码。
+# EYEGUIDE_ASSET_DIR相对值按V2项目目录解析；生产可显式配置其他已批准的独立资产目录。
+#
+# 自包含源码目录需带src/scripts/migrations/contracts/pyproject.toml/uv.lock/README及配置示例。
+# git archive --format=zip --prefix=eyeguide-v2/ --output=<ZIP> rebuild/v2-foundation:v2
+# 解压后独立安装依赖及登记模型即可运行，不要求包含V1或Git；不单独复制site-packages来部署。
+#
+# 验证应从没有V1目录的干净源码树、新环境和明确资产路径执行：
+# 1 检查eyeguide来自当前源码、AI包来自当前sys.prefix，sys.path/PYTHONPATH无旧环境。
+# 2 一组轻量契约/会话/资产边界检查；不使用已退役的未鉴权原型API或V1消息夹具。
+# 3 一张已批准图片，经HTTPS/WSS实际三模型处理、停止与迟到结果抑制；本机签名测试身份明确标识。
+# 4 Android可复用独立SDK/JDK/Gradle缓存编译，不安装新系统组件，不等同真机时延/识别质量验收。
+#
+# 代码中历史输出路径的只读保护仅防误写私人目录，不是输入/运行依赖。
+# 权重、SDK、虚拟环境、模型缓存、数据库、日志、私有配置、APK和源码交付ZIP不提交Git。
