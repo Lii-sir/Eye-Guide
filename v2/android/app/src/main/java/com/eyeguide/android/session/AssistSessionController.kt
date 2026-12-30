@@ -110,14 +110,16 @@ class AssistSessionController(
     }
 
     /** 尽力收尾最多等待 5 秒；release 取消 UI scope 也不会丢弃已知会话的停止请求。 */
-    private fun cleanupSession(sessionId: String, reason: String) {
+    private fun cleanupSession(sessionId: String, reason: String, socket: WebSocket? = null) {
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             withContext(NonCancellable) {
-                withTimeoutOrNull(5_000L) {
-                    try { apiClient.stopSession(sessionId, reason) }
-                    catch (error: CancellationException) { throw error }
-                    catch (_: Exception) { /* 失败由服务端断连/租约超时兜底，不恢复旧流。 */ }
-                }
+                try {
+                    withTimeoutOrNull(5_000L) {
+                        try { apiClient.stopSession(sessionId, reason) }
+                        catch (error: CancellationException) { throw error }
+                        catch (_: Exception) { /* 失败由服务端断连/租约超时兜底，不恢复旧流。 */ }
+                    }
+                } finally { socket?.cancel() }
             }
         }
     }
@@ -139,9 +141,10 @@ class AssistSessionController(
             runCatching { apiClient.sendStop(ws, StopMessage(sessionId = previous.activeSessionId,
                 connectionId = previous.activeConnectionId, seq = ++messageSeq, reason = reason)) }
         }
-        // 立即丢弃旧发送队列，停止不能等待 WebSocket 关闭握手。HTTP 请求负责尽力收尾。
-        ws?.cancel()
-        previous.activeSessionId?.let { cleanupSession(it, reason) }
+        // 本地工作和旧结果已立即失效；先让停止请求到达，再释放旧连接。
+        // 直接cancel会丢弃刚入队的session.stop，使正常停止被误记成connection_lost。
+        val sessionId = previous.activeSessionId
+        if (sessionId != null) cleanupSession(sessionId, reason, ws) else ws?.cancel()
         _state.update { it.copy(cloudConnection = CloudConnectionState.OFFLINE,
             activeSessionId = null, activeConnectionId = null, capabilities = null, limits = null,
             lastHazardLevel = "unknown", riskSummary = null) }

@@ -38,6 +38,24 @@ class AssistSessionControllerTest {
     }
 
     @Test
+    fun stopReleasesOldSocketAfterHttpCleanupAndImmediatelySuppressesLocalWork() = runTest {
+        Fixture(StandardTestDispatcher(testScheduler), { testScheduler.currentTime }).use { f ->
+            val gate = CompletableDeferred<Unit>()
+            f.api.nextStop = gate
+            f.controller.startAssist(owner); runCurrent(); f.api.ready(0); runCurrent()
+            f.controller.stopAssist(); runCurrent()
+            assertEquals(AssistLifecycle.STOPPED, f.controller.state.value.lifecycle)
+            assertFalse(f.camera.running)
+            assertFalse(f.api.sockets[0].cancelled)
+            f.api.streams[0].onFrameResult(result("s1", "c1", 99, testScheduler.currentTime)); runCurrent()
+            assertTrue(f.speaker.spoken.isEmpty())
+            gate.complete(Unit); runCurrent()
+            assertTrue(f.api.sockets[0].cancelled)
+            assertEquals(listOf("s1"), f.api.stopped)
+        }
+    }
+
+    @Test
     fun matchingPongsKeepConnectionAliveAndResultsAreOrdered() = runTest {
         Fixture(StandardTestDispatcher(testScheduler), { testScheduler.currentTime }).use { f ->
             f.controller.startAssist(owner)
@@ -180,6 +198,7 @@ class AssistSessionControllerTest {
         val stopped = mutableListOf<String>()
         var frames = 0
         var nextCreation: CompletableDeferred<SessionView>? = null
+        var nextStop: CompletableDeferred<Unit>? = null
         override suspend fun registerDevice(request: RegisterDeviceRequest) = DeviceView("device", "user", "active")
         override suspend fun getSettings() = SettingsView()
         override suspend fun createSession(deviceId: String, idempotencyKey: String): SessionView {
@@ -190,6 +209,7 @@ class AssistSessionControllerTest {
         }
         override suspend fun stopSession(sessionId: String, reason: String): SessionView {
             stopped += sessionId
+            nextStop?.await()
             return session(sessionId).copy(state = "ended")
         }
         override fun openSessionStream(sessionId: String, callbacks: StreamCallbacks): WebSocket {

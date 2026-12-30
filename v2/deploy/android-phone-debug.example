@@ -89,4 +89,10 @@
 # 用户经正常系统安装流程覆盖安装；本次专用文件名EyeGuide-local-ca.apk与诊断版debug文件区分。
 # Chrome等外部浏览器仍遵循自己的证书信任设置；本项只解决本App对指定本机服务的开发信任。
 # 主清单补充Android 11+的TTS_SERVICE查询，参考https://developer.android.com/reference/android/speech/tts/TextToSpeech。
+#
+# 真机停止验收还需核对持久化原因，而不只是本地按钮变“已停止”：
+# 采集/语音/心跳/重连和旧代次立即失效；session.stop入队后，最多5秒完成HTTP停止再取消旧socket。
+# 避免直接cancel丢弃停止消息、将正常user_stop或app_background误记为connection_lost。
+# HTTP失败/超时仍会finally取消旧连接，由服务端断连/租约兜底；不改写已有interrupted历史记录。
+# 维护者同时看活动会话/资源归零、停止后帧数不再增加，以及独立测试库中end_reason符合实际操作。
 # Key、用户认证密钥、证书私钥、APK、SDK/JDK二进制、设备数据、测试日志全部禁止入Git。
