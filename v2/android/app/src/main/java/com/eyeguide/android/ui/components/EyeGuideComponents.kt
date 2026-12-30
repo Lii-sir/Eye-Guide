@@ -1,19 +1,29 @@
 package com.eyeguide.android.ui.components
 
+import androidx.camera.core.Preview
+import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -26,26 +36,38 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.eyeguide.android.protocol.BlindRoad
+import com.eyeguide.android.protocol.Detection
 import com.eyeguide.android.ui.theme.EyeGuideTheme
 
 enum class StatusTone {
@@ -79,42 +101,107 @@ fun toneOnContainer(tone: StatusTone): Color = when (tone) {
     StatusTone.NEUTRAL -> EyeGuideTheme.colors.onNeutralContainer
 }
 
-/** 极简 EyeGuide 品牌徽标：外环 + 眼眸轮廓 + 引导视点，零外部资源依赖。 */
+/** 极简 EyeGuide 品牌徽标：外环 + 眼眸轮廓 + 引导视点，支持自定义尺寸。 */
 @Composable
-fun EyeGuideLogoMark(modifier: Modifier = Modifier) {
-    val primary = MaterialTheme.colorScheme.primary
-    val onPrimary = MaterialTheme.colorScheme.onPrimary
+fun EyeGuideLogoMark(
+    modifier: Modifier = Modifier,
+    size: Dp = 44.dp,
+    containerColor: Color = MaterialTheme.colorScheme.primary,
+    glyphColor: Color = MaterialTheme.colorScheme.onPrimary,
+) {
     val accent = EyeGuideTheme.colors.brandAccent
     Surface(
-        modifier = modifier.size(44.dp),
-        shape = RoundedCornerShape(14.dp),
-        color = primary,
+        modifier = modifier.size(size),
+        shape = RoundedCornerShape(size * 0.30f),
+        color = containerColor,
     ) {
-        Canvas(modifier = Modifier.padding(8.dp)) {
-            val w = size.width
-            val h = size.height
+        Canvas(modifier = Modifier.padding(size * 0.18f)) {
+            val w = this.size.width
+            val h = this.size.height
             val cy = h / 2f
             val eyePath = Path().apply {
-                moveTo(w * 0.08f, cy)
-                quadraticTo(w * 0.5f, h * 0.05f, w * 0.92f, cy)
-                quadraticTo(w * 0.5f, h * 0.95f, w * 0.08f, cy)
+                moveTo(w * 0.06f, cy)
+                quadraticTo(w * 0.5f, h * 0.02f, w * 0.94f, cy)
+                quadraticTo(w * 0.5f, h * 0.98f, w * 0.06f, cy)
                 close()
             }
             drawPath(
                 path = eyePath,
-                color = onPrimary,
-                style = Stroke(width = w * 0.09f, cap = StrokeCap.Round),
+                color = glyphColor,
+                style = Stroke(width = w * 0.085f, cap = StrokeCap.Round),
             )
             drawCircle(
-                color = onPrimary,
+                color = glyphColor,
                 radius = w * 0.17f,
                 center = Offset(w * 0.5f, cy),
             )
             drawCircle(
                 color = accent,
-                radius = w * 0.07f,
-                center = Offset(w * 0.55f, cy - h * 0.05f),
+                radius = w * 0.068f,
+                center = Offset(w * 0.56f, cy - h * 0.055f),
             )
+        }
+    }
+}
+
+/** 守护中/连接中使用的柔和动态雷达光环图标，直观传达实时感知状态。 */
+@Composable
+fun RadarPulseBadge(
+    tone: StatusTone,
+    active: Boolean,
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+    size: Dp = 64.dp,
+) {
+    val fg = toneForeground(tone)
+    val bg = toneContainer(tone)
+
+    val pulseScale: Float
+    val pulseAlpha: Float
+    if (active) {
+        val transition = rememberInfiniteTransition(label = "radar_pulse")
+        val p by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1600),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "radar_progress",
+        )
+        pulseScale = 0.65f + 0.35f * p
+        pulseAlpha = (1f - p) * 0.45f
+    } else {
+        pulseScale = 1f
+        pulseAlpha = 0f
+    }
+
+    Box(
+        modifier = modifier.size(size),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (active) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawCircle(
+                    color = fg.copy(alpha = pulseAlpha),
+                    radius = (this.size.minDimension / 2f) * pulseScale,
+                )
+            }
+        }
+        Surface(
+            modifier = Modifier.size(size * 0.72f),
+            shape = CircleShape,
+            color = bg,
+            border = BorderStroke(1.5.dp, fg.copy(alpha = 0.55f)),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = fg,
+                    modifier = Modifier.size(size * 0.38f),
+                )
+            }
         }
     }
 }
@@ -151,16 +238,16 @@ fun StatusPill(
         modifier = modifier,
         shape = RoundedCornerShape(999.dp),
         color = bg,
-        border = BorderStroke(1.dp, fg.copy(alpha = 0.35f)),
+        border = BorderStroke(1.dp, fg.copy(alpha = 0.32f)),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(8.dp)
+                    .size(7.dp)
                     .clip(CircleShape)
                     .background(fg.copy(alpha = pulseAlpha)),
             )
@@ -168,7 +255,268 @@ fun StatusPill(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 color = onBg,
+                maxLines = 1,
             )
+        }
+    }
+}
+
+/** 方向感知雷达条：用左 / 中 / 右三区视觉化展示实时障碍物与盲道方位，一眼可辨。 */
+@Composable
+fun DirectionalRadarPanel(
+    detections: List<Detection>,
+    blindRoad: BlindRoad?,
+    isActive: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val leftCount = detections.count { it.direction == "left" }
+    val centerCount = detections.count { it.direction == "center" }
+    val rightCount = detections.count { it.direction == "right" }
+    val nearestCenterDist = detections
+        .filter { it.direction == "center" && it.distanceMeters != null }
+        .minOfOrNull { it.distanceMeters!! }
+
+    val leftTone = when {
+        !isActive -> StatusTone.NEUTRAL
+        leftCount > 0 -> StatusTone.CAUTION
+        else -> StatusTone.SAFE
+    }
+    val centerTone = when {
+        !isActive -> StatusTone.NEUTRAL
+        nearestCenterDist != null && nearestCenterDist <= 1.5 -> StatusTone.DANGER
+        centerCount > 0 -> StatusTone.CAUTION
+        else -> StatusTone.SAFE
+    }
+    val rightTone = when {
+        !isActive -> StatusTone.NEUTRAL
+        rightCount > 0 -> StatusTone.CAUTION
+        else -> StatusTone.SAFE
+    }
+
+    val blindText = when {
+        !isActive || blindRoad == null || blindRoad.status == "unavailable" -> "盲道：未检测"
+        blindRoad.status == "not_detected" -> "盲道：当前视野未见"
+        blindRoad.blocked == true -> "盲道：${directionShort(blindRoad.direction)}被占用"
+        else -> "盲道：${directionShort(blindRoad.direction)}延伸"
+    }
+    val blindTone = when {
+        !isActive || blindRoad == null || blindRoad.status != "detected" -> StatusTone.NEUTRAL
+        blindRoad.blocked == true -> StatusTone.DANGER
+        else -> StatusTone.SAFE
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {
+                contentDescription = if (isActive) {
+                    "方位态势：左侧${leftCount}个目标，正前方${centerCount}个目标，右侧${rightCount}个目标。$blindText"
+                } else {
+                    "方位态势：辅助未开启"
+                }
+            },
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            RadarZoneTile(
+                directionLabel = "左侧",
+                count = leftCount,
+                tone = leftTone,
+                isActive = isActive,
+                modifier = Modifier.weight(1f),
+            )
+            RadarZoneTile(
+                directionLabel = "正前方",
+                count = centerCount,
+                tone = centerTone,
+                isActive = isActive,
+                distanceMeters = nearestCenterDist,
+                emphasized = true,
+                modifier = Modifier.weight(1.18f),
+            )
+            RadarZoneTile(
+                directionLabel = "右侧",
+                count = rightCount,
+                tone = rightTone,
+                isActive = isActive,
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        // 盲道状态指示条
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = toneContainer(blindTone),
+            border = BorderStroke(1.dp, toneForeground(blindTone).copy(alpha = 0.28f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = EyeGuideIcons.BlindRoad,
+                    contentDescription = null,
+                    tint = toneForeground(blindTone),
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = blindText,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = toneOnContainer(blindTone),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RadarZoneTile(
+    directionLabel: String,
+    count: Int,
+    tone: StatusTone,
+    isActive: Boolean,
+    modifier: Modifier = Modifier,
+    distanceMeters: Double? = null,
+    emphasized: Boolean = false,
+) {
+    val fg = toneForeground(tone)
+    val bg = toneContainer(tone)
+    val onBg = toneOnContainer(tone)
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = bg,
+        border = BorderStroke(
+            width = if (emphasized && isActive && count > 0) 2.dp else 1.dp,
+            color = fg.copy(alpha = if (emphasized) 0.45f else 0.28f),
+        ),
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                text = directionLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = onBg.copy(alpha = 0.85f),
+            )
+            Text(
+                text = when {
+                    !isActive -> "—"
+                    distanceMeters != null -> String.format("%.1fm", distanceMeters)
+                    count > 0 -> "${count} 处"
+                    else -> "未见"
+                },
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = onBg,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+private fun directionShort(direction: String): String = when (direction) {
+    "left" -> "偏左"
+    "center" -> "正前"
+    "right" -> "偏右"
+    else -> "前方"
+}
+
+/** 实时摄像头预览卡（带归一化检测框角标叠加层），供低视力用户与陪同人员直观核对。 */
+@Composable
+fun CameraPreviewCard(
+    detections: List<Detection>,
+    onAttachSurface: (Preview.SurfaceProvider?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val dangerColor = EyeGuideTheme.colors.danger
+    val cautionColor = EyeGuideTheme.colors.caution
+    val safeColor = EyeGuideTheme.colors.safe
+
+    DisposableEffect(Unit) {
+        onDispose { onAttachSurface(null) }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .aspectRatio(4f / 3f)
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color(0xFF0A1018)),
+    ) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { context ->
+                PreviewView(context).apply {
+                    implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                    scaleType = PreviewView.ScaleType.FILL_CENTER
+                    onAttachSurface(surfaceProvider)
+                }
+            },
+            update = { view ->
+                onAttachSurface(view.surfaceProvider)
+            },
+        )
+
+        // 检测框角标叠加（仅在存在合法归一化 bbox 时绘制）
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            detections.forEach { det ->
+                if (det.bbox.size == 4) {
+                    val left = det.bbox[0].toFloat().coerceIn(0f, 1f) * size.width
+                    val top = det.bbox[1].toFloat().coerceIn(0f, 1f) * size.height
+                    val right = det.bbox[2].toFloat().coerceIn(0f, 1f) * size.width
+                    val bottom = det.bbox[3].toFloat().coerceIn(0f, 1f) * size.height
+                    if (right > left && bottom > top) {
+                        val boxColor = when {
+                            det.distanceMeters != null && det.distanceMeters <= 1.5 -> dangerColor
+                            det.direction == "center" -> cautionColor
+                            else -> safeColor
+                        }
+                        drawRoundRect(
+                            color = boxColor,
+                            topLeft = Offset(left, top),
+                            size = Size(right - left, bottom - top),
+                            cornerRadius = CornerRadius(12f, 12f),
+                            style = Stroke(width = 5f),
+                        )
+                    }
+                }
+            }
+        }
+
+        // 左上角半透明实时标签
+        Surface(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(10.dp),
+            shape = RoundedCornerShape(999.dp),
+            color = Color.Black.copy(alpha = 0.58f),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF34D399)),
+                )
+                Text(
+                    text = "实时预览 · ${detections.size} 个目标",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White,
+                )
+            }
         }
     }
 }
@@ -188,18 +536,29 @@ fun CapabilityChip(
         modifier = modifier,
         shape = RoundedCornerShape(10.dp),
         color = bg,
-        border = BorderStroke(1.dp, fg.copy(alpha = if (available) 0.4f else 0.25f)),
+        border = BorderStroke(1.dp, fg.copy(alpha = if (available) 0.4f else 0.22f)),
     ) {
-        Text(
-            text = if (available) "$name 已就绪" else "$name 未启用",
-            style = MaterialTheme.typography.labelMedium,
-            color = onBg,
+        Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-        )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                imageVector = if (available) EyeGuideIcons.Check else EyeGuideIcons.Close,
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.size(13.dp),
+            )
+            Text(
+                text = if (available) "$name 已就绪" else "$name 未启用",
+                style = MaterialTheme.typography.labelMedium,
+                color = onBg,
+            )
+        }
     }
 }
 
-/** 统一风格的清晰卡片容器，带高对比度边框，方便低视力用户区分模块边界。 */
+/** 统一风格的清晰卡片容器，带柔和描边，低视力下边界清晰不杂乱。 */
 @Composable
 fun EyeGuideCard(
     modifier: Modifier = Modifier,
@@ -215,10 +574,148 @@ fun EyeGuideCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
         Column(
-            modifier = Modifier.padding(18.dp),
+            modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             content = content,
         )
+    }
+}
+
+/** 渐变品牌横幅卡片（用于未登录引导与核心功能展示）。 */
+@Composable
+fun BrandHeroCard(
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit = {},
+) {
+    val start = EyeGuideTheme.colors.heroStart
+    val end = EyeGuideTheme.colors.heroEnd
+    val onHero = EyeGuideTheme.colors.onHero
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.extraLarge)
+            .background(Brush.linearGradient(colors = listOf(start, end)))
+            .padding(22.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                EyeGuideLogoMark(
+                    size = 52.dp,
+                    containerColor = Color.White.copy(alpha = 0.16f),
+                    glyphColor = Color.White,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = onHero,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = onHero.copy(alpha = 0.86f),
+                    )
+                }
+            }
+            content()
+        }
+    }
+}
+
+/** 可折叠面板卡片（用于渐进式披露诊断信息或调试选项，保持手机主屏简洁）。 */
+@Composable
+fun CollapsibleCard(
+    title: String,
+    subtitle: String? = null,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    badgeLabel: String? = null,
+    badgeTone: StatusTone = StatusTone.NEUTRAL,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    EyeGuideCard(modifier = modifier) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(onClick = onToggle)
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (icon != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        if (badgeLabel != null) {
+                            StatusPill(label = badgeLabel, tone = badgeTone)
+                        }
+                    }
+                    if (subtitle != null) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            Icon(
+                imageVector = if (expanded) EyeGuideIcons.ChevronUp else EyeGuideIcons.ChevronDown,
+                contentDescription = if (expanded) "收起$title" else "展开$title",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            Column(
+                modifier = Modifier.padding(top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                content = content,
+            )
+        }
     }
 }
 
@@ -229,6 +726,7 @@ fun BannerNotice(
     tone: StatusTone,
     modifier: Modifier = Modifier,
     title: String? = null,
+    icon: ImageVector? = null,
     politeLiveRegion: Boolean = false,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
@@ -241,27 +739,42 @@ fun BannerNotice(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
         color = bg,
-        border = BorderStroke(1.dp, fg.copy(alpha = 0.35f)),
+        border = BorderStroke(1.dp, fg.copy(alpha = 0.30f)),
     ) {
         Row(modifier = Modifier.fillMaxWidth()) {
             Box(
                 modifier = Modifier
-                    .width(5.dp)
-                    .heightIn(min = 52.dp)
+                    .width(4.dp)
+                    .heightIn(min = 48.dp)
                     .background(fg),
             )
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (title != null) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = onBg,
-                    )
+                if (title != null || icon != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (icon != null) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = fg,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                        if (title != null) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = onBg,
+                            )
+                        }
+                    }
                 }
                 Text(
                     text = text,
@@ -278,41 +791,15 @@ fun BannerNotice(
                     OutlinedButton(
                         onClick = onAction,
                         border = BorderStroke(1.dp, fg.copy(alpha = 0.6f)),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp),
                     ) {
-                        Text(actionLabel, color = onBg)
+                        Text(actionLabel, color = onBg, style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
-        }
-    }
-}
-
-/** 分区标题（带 heading 语义，方便 TalkBack 跳转）。 */
-@Composable
-fun SectionHeader(
-    title: String,
-    subtitle: String? = null,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.semantics { heading() },
-        )
-        if (subtitle != null) {
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }
@@ -327,21 +814,24 @@ fun MetricTile(
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
                 text = value,
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
             )
         }
     }
@@ -357,7 +847,7 @@ fun BottomActionBarContainer(
         modifier = modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 2.dp,
-        shadowElevation = 6.dp,
+        shadowElevation = 8.dp,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             HorizontalDivider(color = EyeGuideTheme.colors.subtleDivider)
@@ -365,7 +855,7 @@ fun BottomActionBarContainer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 content = content,
             )

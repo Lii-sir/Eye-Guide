@@ -104,6 +104,7 @@ class AssistSessionController(
         val token = ++generation
         _state.update { it.copy(lifecycle = AssistLifecycle.STARTING,
             cloudConnection = CloudConnectionState.CONNECTING, lastHazardLevel = "unknown",
+            lastDetections = emptyList(), lastBlindRoad = null, lastProcessingMs = null,
             framesSent = 0, framesReceivedResults = 0, framesExpiredDropped = 0,
             lastStatusText = "正在连接辅助服务…", lastErrorMessage = null) }
         connectJob = scope.launch { connectFlow(token, lifecycleOwner) }
@@ -147,7 +148,8 @@ class AssistSessionController(
         if (sessionId != null) cleanupSession(sessionId, reason, ws) else ws?.cancel()
         _state.update { it.copy(cloudConnection = CloudConnectionState.OFFLINE,
             activeSessionId = null, activeConnectionId = null, capabilities = null, limits = null,
-            lastHazardLevel = "unknown", riskSummary = null) }
+            lastHazardLevel = "unknown", riskSummary = null,
+            lastDetections = emptyList(), lastBlindRoad = null, lastProcessingMs = null) }
     }
 
     fun stopAssist(reason: String = "user_stop") {
@@ -250,11 +252,15 @@ class AssistSessionController(
             lastResultSeq = message.seq
             val current = _state.value
             val decision = alertDecider.evaluate(message, nowElapsedMs(), current.limits?.resultTtlMs ?: 500.0, speaker.isMuted() ?: current.isMuted)
+            val staleOrInvalid = decision.dropReason == "expired_ttl" || message.status != "ok"
             _state.update { it.copy(framesReceivedResults = it.framesReceivedResults + 1,
                 riskSummary = if (message.status == "expired" || decision.dropReason == "expired_ttl")
                     "结果已过期，当前提醒不可用" else if (message.status == "unavailable") "感知不可用" else message.risk?.summary,
+                lastDetections = if (staleOrInvalid) emptyList() else message.detections,
+                lastBlindRoad = if (staleOrInvalid) null else message.blindRoad,
+                lastProcessingMs = if (staleOrInvalid) null else message.serverProcessingMs,
                 framesExpiredDropped = it.framesExpiredDropped + if (decision.dropReason == "expired_ttl" || message.status == "expired") 1 else 0,
-                lastHazardLevel = if (decision.dropReason == "expired_ttl" || message.status != "ok") "unknown" else message.hazardLevel) }
+                lastHazardLevel = if (staleOrInvalid) "unknown" else message.hazardLevel) }
             if (decision.shouldSpeak) decision.text?.let { speaker.speak(it, decision.interruptCurrent) }
         } }
 

@@ -44,6 +44,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var authentication: OidcSession
     private lateinit var loginProvider: AppAuthLoginProvider
     private lateinit var controller: AssistSessionController
+    private lateinit var capturer: CameraFrameCapturer
     private lateinit var navigation: NavigationController
     private lateinit var speech: SpeechArbiter
     private var showNavigation by mutableStateOf(false)
@@ -94,9 +95,10 @@ class MainActivity : ComponentActivity() {
         speech = SpeechArbiter(AndroidTtsSpeaker(this)) { SystemClock.elapsedRealtime() }
         navigation = NavigationController(apiClient, AndroidLocationReader(this), speech,
             { installationId }, BuildConfig.VERSION_NAME, nowElapsedMs = { SystemClock.elapsedRealtime() })
+        capturer = CameraFrameCapturer(this)
         controller = AssistSessionController(
             apiClient = apiClient,
-            capturer = CameraFrameCapturer(this),
+            capturer = capturer,
             speaker = speech,
             installationIdProvider = { installationId },
         )
@@ -202,6 +204,9 @@ class MainActivity : ComponentActivity() {
                     navigationMessage = navState.error?.takeIf { it.contains("服务端结束未确认") },
                     isMuted = muted,
                     showDevelopmentCredentials = BuildConfig.DEBUG && !loginState.signedIn && loginState.status != "signing_in",
+                    onAttachPreviewSurface = { surfaceProvider ->
+                        capturer.setPreviewSurfaceProvider(surfaceProvider)
+                    },
                     authenticationContent = {
                         LoginPanel(if (BuildConfig.DEBUG && developerReady) loginState.copy(message = "开发联调凭据已应用；正式登录请使用浏览器") else loginState,
                             urlInput, issuerInput, configError,

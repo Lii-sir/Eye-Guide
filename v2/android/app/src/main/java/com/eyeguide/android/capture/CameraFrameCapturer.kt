@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.util.Base64
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
@@ -43,10 +44,44 @@ class CameraFrameCapturer(private val context: Context,
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private var cameraProvider: ProcessCameraProvider? = null
     private var analysis: ImageAnalysis? = null
+    private var previewUseCase: Preview? = null
+    @Volatile
+    private var pendingSurfaceProvider: Preview.SurfaceProvider? = null
+    private var boundLifecycleOwner: LifecycleOwner? = null
     private var released = false
     private val generation = AtomicLong(0L)
     @Volatile
     private var lastEmitElapsedMs: Long = 0L
+
+    /** 绑定/解绑可选的前台摄像头预览，不影响分析帧流与背压策略。 */
+    fun setPreviewSurfaceProvider(surfaceProvider: Preview.SurfaceProvider?) {
+        pendingSurfaceProvider = surfaceProvider
+        val provider = cameraProvider ?: return
+        val owner = boundLifecycleOwner ?: return
+        val activeAnalysis = analysis ?: return
+        ContextCompat.getMainExecutor(context).execute {
+            if (released || cameraProvider !== provider || analysis !== activeAnalysis) return@execute
+            runCatching {
+                if (surfaceProvider == null) {
+                    previewUseCase?.setSurfaceProvider(null)
+                    previewUseCase?.let { provider.unbind(it) }
+                    previewUseCase = null
+                } else {
+                    val preview = previewUseCase ?: Preview.Builder().build().also { previewUseCase = it }
+                    preview.setSurfaceProvider(surfaceProvider)
+                    if (!provider.isBound(preview)) {
+                        provider.unbindAll()
+                        provider.bindToLifecycle(
+                            owner,
+                            CameraSelector.DEFAULT_BACK_CAMERA,
+                            preview,
+                            activeAnalysis,
+                        )
+                    }
+                }
+            }
+        }
+    }
 
     override fun start(
         lifecycleOwner: LifecycleOwner,
@@ -124,11 +159,27 @@ class CameraFrameCapturer(private val context: Context,
                 }
 
                 provider.unbindAll()
-                provider.bindToLifecycle(
-                    lifecycleOwner,
-                    CameraSelector.DEFAULT_BACK_CAMERA,
-                    nextAnalysis,
-                )
+                boundLifecycleOwner = lifecycleOwner
+                val surface = pendingSurfaceProvider
+                if (surface != null) {
+                    val preview = Preview.Builder().build().also {
+                        it.setSurfaceProvider(surface)
+                        previewUseCase = it
+                    }
+                    provider.bindToLifecycle(
+                        lifecycleOwner,
+                        CameraSelector.DEFAULT_BACK_CAMERA,
+                        preview,
+                        nextAnalysis,
+                    )
+                } else {
+                    previewUseCase = null
+                    provider.bindToLifecycle(
+                        lifecycleOwner,
+                        CameraSelector.DEFAULT_BACK_CAMERA,
+                        nextAnalysis,
+                    )
+                }
             }.onFailure { if (generation.get() == token) onError(it) }
         }, ContextCompat.getMainExecutor(context))
     }
@@ -137,6 +188,9 @@ class CameraFrameCapturer(private val context: Context,
         generation.incrementAndGet()
         analysis?.clearAnalyzer()
         analysis = null
+        previewUseCase?.setSurfaceProvider(null)
+        previewUseCase = null
+        boundLifecycleOwner = null
         cameraProvider?.unbindAll()
         lastEmitElapsedMs = 0L
     }

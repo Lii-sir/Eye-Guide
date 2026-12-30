@@ -1,6 +1,8 @@
 package com.eyeguide.android.session
 
+import com.eyeguide.android.protocol.BlindRoad
 import com.eyeguide.android.protocol.Capabilities
+import com.eyeguide.android.protocol.Detection
 import com.eyeguide.android.protocol.SessionLimits
 
 /**
@@ -34,6 +36,9 @@ data class AssistUiState(
     val activeConnectionId: String? = null,
     val lastHazardLevel: String = "unknown",
     val riskSummary: String? = null,
+    val lastDetections: List<Detection> = emptyList(),
+    val lastBlindRoad: BlindRoad? = null,
+    val lastProcessingMs: Double? = null,
     val lastStatusText: String = "未登录",
     val lastErrorMessage: String? = null,
     val framesSent: Long = 0L,
