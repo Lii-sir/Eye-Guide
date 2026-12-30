@@ -37,6 +37,8 @@ import com.eyeguide.android.ui.theme.EyeGuideTheme
 import com.eyeguide.android.auth.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.UUID
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 class MainActivity : ComponentActivity() {
     private var serverUrl: String = "https://localhost:8443"
@@ -50,6 +52,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var navigation: NavigationController
     private lateinit var speech: SpeechArbiter
     private var activeTab by mutableStateOf("assist")
+    private var showSpeechDiagnostics by mutableStateOf(false)
+    private val speechDiagnosticJson = Json { encodeDefaults = true }
     private var startAfterPermission = false
     private var locationAfterPermission = false
     private val loginLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -103,6 +107,7 @@ class MainActivity : ComponentActivity() {
             capturer = capturer,
             speaker = speech,
             installationIdProvider = { installationId },
+            speechDiagnostics = speech.diagnostics,
         )
         loginProvider = AppAuthLoginProvider(this) { loginLauncher.launch(it) }
         authentication = OidcSession(loginProvider, IdentityProbe { config, candidate ->
@@ -222,6 +227,8 @@ class MainActivity : ComponentActivity() {
                 } else {
                     val switchTab: (String) -> Unit = { next ->
                         if (next != activeTab) {
+                            showSpeechDiagnostics = false
+                            speech.stopControlled()
                             if (activeTab == "navigate") {
                                 locationAfterPermission = false
                                 navigation.leave()
@@ -278,6 +285,8 @@ class MainActivity : ComponentActivity() {
                                     onSaveConfig = onSaveDevConfig,
                                     showDevelopmentCredentials = showDevCreds,
                                     authenticationContent = authPanelContent,
+                                    onOpenSpeechDiagnostics = if (BuildConfig.DEBUG) ({ showSpeechDiagnostics = true }) else null,
+                                    onStopAll = { stopAll(); activeTab = "assist" },
                                 )
 
                                 else -> EyeGuideScreen(
@@ -301,6 +310,16 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
+                        if (BuildConfig.DEBUG && showSpeechDiagnostics && activeTab == "settings") {
+                            com.eyeguide.android.ui.SpeechDiagnosticsDialog(speech,
+                                allowProbe = !isAssistActive && navState.route == null,
+                                onSave = { snapshot -> runCatching {
+                                    java.io.File(filesDir, "speech-diagnostics.json").writeText(
+                                        speechDiagnosticJson.encodeToString(snapshot))
+                                    true
+                                }.getOrDefault(false) },
+                                onClose = { speech.stopControlled(); showSpeechDiagnostics = false })
+                        }
                         com.eyeguide.android.ui.components.EyeGuideBottomNavBar(
                             items = listOf(
                                 com.eyeguide.android.ui.components.EyeGuideNavTabItem(
@@ -353,6 +372,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stopAll() {
+        showSpeechDiagnostics = false
         startAfterPermission = false
         locationAfterPermission = false
         navigation.leave()
@@ -361,6 +381,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        showSpeechDiagnostics = false
         if (::authentication.isInitialized) authentication.foreground(false)
         startAfterPermission = false
         locationAfterPermission = false

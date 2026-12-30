@@ -29,6 +29,11 @@ class AlertDecider(
         lastSpokenByKey.clear()
     }
 
+    /** 引擎未接受或开始前已过期，不应把未播出的提醒计入“已播报”冷却。 */
+    fun forgetUnspoken(key: String, priority: String, decidedMs: Long) {
+        if (lastSpokenByKey[key] == (decidedMs to priority)) lastSpokenByKey.remove(key)
+    }
+
     fun evaluate(
         result: FrameResultMessage,
         nowElapsedMs: Long,

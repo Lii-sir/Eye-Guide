@@ -29,6 +29,21 @@ import java.io.IOException
 /** 只模拟网络、摄像头和 TTS；控制器与虚拟时间执行真实逻辑，不依赖实机。 */
 @OptIn(ExperimentalCoroutinesApi::class)
 class AssistSessionControllerTest {
+    @Test fun unmatchedFrameOrTimestampCannotSpeakOrBecomeCurrentResult() = runTest {
+        Fixture(StandardTestDispatcher(testScheduler), { testScheduler.currentTime }).use { f ->
+            f.controller.startAssist(owner); runCurrent(); f.api.ready(0); runCurrent()
+            f.api.streams[0].onFrameResult(result("s1", "c1", 1, 0)); runCurrent()
+            assertTrue(f.speaker.spoken.isEmpty())
+            f.camera.onFrame!!(CapturedFrame("jpeg", 2, 2, 0.0)); runCurrent()
+            val sent = f.api.frameMessages.last()
+            f.api.streams[0].onFrameResult(result("s1", "c1", 2, 1).copy(frameId = sent.frameId)); runCurrent()
+            assertEquals(0, f.controller.state.value.framesReceivedResults.toInt())
+            f.camera.onFrame!!(CapturedFrame("jpeg", 2, 2, 0.0)); runCurrent()
+            f.api.streams[0].onFrameResult(result("s1", "c1", 3, 0).copy(frameId = f.api.frameMessages.last().frameId)); runCurrent()
+            assertEquals(1, f.controller.state.value.framesReceivedResults.toInt())
+            assertEquals(listOf("前方有障碍物"), f.speaker.spoken)
+        }
+    }
     private val owner = object : LifecycleOwner {
         override val lifecycle = object : Lifecycle() {
             override val currentState = Lifecycle.State.STARTED
@@ -71,7 +86,8 @@ class AssistSessionControllerTest {
             }
             assertEquals(AssistLifecycle.RUNNING, f.controller.state.value.lifecycle)
             assertEquals(1, f.camera.starts)
-            f.api.streams[0].onFrameResult(result("s1", "c1", 10, testScheduler.currentTime))
+            f.camera.onFrame!!(CapturedFrame("jpeg", 2, 2, testScheduler.currentTime.toDouble())); runCurrent()
+            f.api.streams[0].onFrameResult(result("s1", "c1", 10, testScheduler.currentTime).copy(frameId = f.api.frameMessages.last().frameId))
             f.api.streams[0].onFrameResult(result("s1", "c1", 9, testScheduler.currentTime))
             f.api.streams[0].onFrameResult(result("old", "old", 11, testScheduler.currentTime))
             runCurrent()
@@ -190,6 +206,7 @@ class AssistSessionControllerTest {
     }
 
     private class FakeApi : AssistApi {
+        val frameMessages = mutableListOf<FrameMessage>()
         val keys = mutableListOf<String>()
         val streams = mutableListOf<StreamCallbacks>()
         val sessionIds = mutableListOf<String>()
@@ -220,7 +237,7 @@ class AssistSessionControllerTest {
         fun ready(index: Int) = streams[index].onReady(ReadyMessage("session.ready", "2.0", sessionIds[index],
             "c${index + 1}", 0, SessionLimits(1000, 2, 2, 4, 5.0, 500.0, 100.0, 300.0),
             Capabilities("fake", false, false, false)))
-        override fun sendFrame(ws: WebSocket, message: FrameMessage): Boolean { frames++; return true }
+        override fun sendFrame(ws: WebSocket, message: FrameMessage): Boolean { frameMessages += message; frames++; return true }
         override fun sendPing(ws: WebSocket, message: PingMessage): Boolean { pings += message; return true }
         override fun sendStop(ws: WebSocket, message: StopMessage) = true
     }

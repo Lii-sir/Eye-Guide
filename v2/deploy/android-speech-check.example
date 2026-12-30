@@ -1,0 +1,45 @@
+# Android三标签、同帧时钟与安全播报短验收。无需重跑独立化、固定高德路线或长测。
+# 保留现有独立运行环境/服务/SDK/JDK/证书；手机离线时只构建和做定向检查，不等待或虚报实机。
+#
+# 安装：使用当前Debug APK，用户经手机系统正常覆盖安装；安装/身份/权限确认仅由本人完成。
+# USB重新连接后：python v2/scripts/android_device.py status，然后forward现有候选，不启动第二套。
+# 正常通过浏览器登录，在“设置”进入“语音检查与时间戳（联调）”。不用填开发令牌或改系统音量。
+#
+# 一次受控语音检查（不需要相机、定位、地图或录像）：
+# 1 先停止实际避障与路线；点击“播放测试导航”，听到后点“测试抢占”。
+# 2 确认普通测试声音中断、受控紧急声音开始，再点“停止测试语音”或关闭对话框。
+# 3 可点“保存脱敏诊断”；只写应用内部files/speech-diagnostics.json，一个有界快照，无上传。
+# controlledUrgentPreemptions仅在前一导航已回调开始、新紧急声也回调开始时增加。
+# CONTROLLED_TEST不是模型告警，不计入modelStarts/modelUrgentPreemptions或真实模型时延。
+# 抢占计数表示在回调窗口中替换已开始且尚未回调结束的导航；声学切断仍须现场听辨，不能只看计数。
+# Fake/未知服务端帧单列SIMULATED_OR_UNKNOWN_BACKEND，同样不计入真实模型指标。
+#
+# 真实模型时钟（另外一次必要的短时室内观察，静止5—10秒即可）：
+# 通过现有真实服务开始避障，普通安全场景下观察结果；如自然产生有效提醒，可在设置页读取数据。
+# 没有提醒/引擎没有onStart时应显示未测得，不填0、不造告警、不靠近危险来触发。
+# 结束用“停止全部辅助”；设置页有此操作，无需退出账号。后台/锁屏按原约束停止全部采集与播报。
+# 真实紧急抢占普通导航需要真实MODEL帧与已经开始的导航声音重叠；未实际触发就单独记待验，
+# 不能用受控按钮、服务器耗时或单元测试数字替代。可复用已有普通导航，不重复地图验收。
+#
+# 所有时间戳来自手机SystemClock.elapsedRealtime：
+# capture = CameraX分析回调开始（JPEG编码前），不是传感器曝光时刻；
+# received = 同帧结果JSON解码后的网络回调入口（主线程分发前）；
+# started = Android UtteranceProgressListener.onStart回调入口。
+# onStart发生在音频播放前，不能当作声音已到扬声器/人耳的声学时刻：
+# https://developer.android.com/reference/android/speech/tts/UtteranceProgressListener
+# STARTED事件的captureToResultMs/captureToTtsStartMs/resultToTtsStartMs来自同一不可变帧上下文。
+# 最近收到的另一帧不能混入最近播报帧的三段指标；界面分别显示这两种“最近”值。
+# requestToTtsStartMs只表示请求到回调；replacedStartedNavigation表示此前导航已观察到onStart。
+# 仍保留500ms默认有效期/原冷却阈值。请求前和onStart时复核有效期/当前会话，旧回调不能停止新告警。
+# 引擎未开始即被拒绝/过期时，撤销对应未播报冷却记录，不撤销后来已升级的紧急记录。
+#
+# 诊断范围为当前播放器实例累计，最近32事件；待回帧时间表最多16项，停止/重连清空。
+# 不含原始图像、GPS、token、用户/会话/帧标识、播报文本；不自动记录到磁盘或建立监控订阅。
+# 保存后可用项目ADB在本人授权设备读取（仅Debug，手机序列号不输出）：
+# v2/.local/android-sdk/platform-tools/adb.exe -P 5038 exec-out run-as com.eyeguide.android cat files/speech-diagnostics.json
+#
+# 标签与预览语义：避障→导航/设置仍在前台继续分析；离开导航标签结束其路线/定位/导航声音。
+# 切换标签只解绑预览Surface，不解绑正在工作的分析流；隐藏预览不代表停止采集。
+# 实际停止/后台/锁屏清除相机分析与播报；受控测试关闭、切标签、后台时单独作废。
+# Tab提供Role.Tab/selected语义，预览开关有明确读屏名称；完整TalkBack手势/焦点仍需真机确认。
+# Release不提供此联调入口，也不包含Debug候选CA信任配置；不扩大TLS信任、不改系统设置。

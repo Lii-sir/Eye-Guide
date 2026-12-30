@@ -12,6 +12,12 @@ import com.eyeguide.android.network.StreamCallbacks
 import com.eyeguide.android.protocol.*
 import com.eyeguide.android.speech.AlertDecider
 import com.eyeguide.android.speech.AssistSpeaker
+import com.eyeguide.android.speech.FrameSpeechContext
+import com.eyeguide.android.speech.SpeechDiagnostics
+import com.eyeguide.android.speech.SpeechSample
+import com.eyeguide.android.speech.SpeechEvent
+import com.eyeguide.android.speech.SpeechSource
+import com.eyeguide.android.speech.SpeechDrop
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -32,13 +38,15 @@ class AssistSessionController(
     private val alertDecider: AlertDecider = AlertDecider(),
     dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val nowElapsedMs: () -> Long = { SystemClock.elapsedRealtime() },
+    private val speechDiagnostics: SpeechDiagnostics? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val _state = MutableStateFlow(AssistUiState())
     val state: StateFlow<AssistUiState> = _state.asStateFlow()
-    private var generation = 0L
-    private var wantsAssist = false
-    private var released = false
+    @Volatile private var generation = 0L
+    @Volatile private var wantsAssist = false
+    @Volatile private var released = false
+    private val sentFrameTimes = linkedMapOf<String, Double>() // 主线程独占，最多16个待回传帧。
     private var messageSeq = 0L
     private var lastResultSeq = 0L
     private var reconnectAttempts = 0
@@ -132,6 +140,7 @@ class AssistSessionController(
         readyJob?.cancel(); readyJob = null
         heartbeatJob?.cancel(); heartbeatJob = null
         heartbeat = null
+        sentFrameTimes.clear()
         capturer.stop()
         speaker.stop()
         alertDecider.resetSession(null, null)
@@ -242,16 +251,35 @@ class AssistSessionController(
             else tracker.confirm(message, nowElapsedMs())
         } }
 
-        override fun onFrameResult(message: FrameResultMessage) { scope.launch {
+        override fun onFrameResult(message: FrameResultMessage) {
+          val receivedAt = nowElapsedMs() // JSON解码后的网络回调入口，不包含后续主线程排队。
+          scope.launch {
             if (!matchesStream(token, message.sessionId, message.connectionId) ||
                 message.protocolVersion != "2.0" || message.seq <= lastResultSeq) return@launch
             if (heartbeat?.remainingMs(nowElapsedMs()) == 0L) {
                 reconnect(token, owner, "心跳应答超时，实时分析暂不可用")
                 return@launch
             }
+            val capturedAt = sentFrameTimes.remove(message.frameId)
+            val source = if (_state.value.capabilities?.backend == "real") SpeechSource.MODEL else SpeechSource.SIMULATED_OR_UNKNOWN_BACKEND
+            val mismatch = when {
+                capturedAt == null -> SpeechDrop.UNKNOWN_FRAME
+                capturedAt != message.capturedElapsedMs -> SpeechDrop.TIMESTAMP_MISMATCH
+                !capturedAt.isFinite() || capturedAt < 0 || receivedAt < capturedAt -> SpeechDrop.INVALID_TIMELINE
+                else -> null
+            }
+            if (mismatch != null) {
+                speechDiagnostics?.record(SpeechSample(SpeechEvent.SUPPRESSED, source, receivedAt, reason = mismatch))
+                return@launch
+            }
             lastResultSeq = message.seq
             val current = _state.value
-            val decision = alertDecider.evaluate(message, nowElapsedMs(), current.limits?.resultTtlMs ?: 500.0, speaker.isMuted() ?: current.isMuted)
+            val decidedAt = nowElapsedMs()
+            val ttl = current.limits?.resultTtlMs ?: 500.0
+            val decision = alertDecider.evaluate(message, decidedAt, ttl, speaker.isMuted() ?: current.isMuted)
+            if (message.status == "ok" && decidedAt >= receivedAt && decidedAt-message.capturedElapsedMs <= ttl)
+                speechDiagnostics?.record(SpeechSample(SpeechEvent.RESULT, source, receivedAt,
+                    captureToResultMs = receivedAt-message.capturedElapsedMs))
             val staleOrInvalid = decision.dropReason == "expired_ttl" || message.status != "ok"
             _state.update { it.copy(framesReceivedResults = it.framesReceivedResults + 1,
                 riskSummary = if (message.status == "expired" || decision.dropReason == "expired_ttl")
@@ -261,7 +289,16 @@ class AssistSessionController(
                 lastProcessingMs = if (staleOrInvalid) null else message.serverProcessingMs,
                 framesExpiredDropped = it.framesExpiredDropped + if (decision.dropReason == "expired_ttl" || message.status == "expired") 1 else 0,
                 lastHazardLevel = if (staleOrInvalid) "unknown" else message.hazardLevel) }
-            if (decision.shouldSpeak) decision.text?.let { speaker.speak(it, decision.interruptCurrent) }
+            if (decision.shouldSpeak) decision.text?.let {
+                val directive = message.speech!!
+                speaker.speakFrame(it, decision.interruptCurrent, FrameSpeechContext(message.capturedElapsedMs,
+                    receivedAt, message.capturedElapsedMs+ttl,
+                    isCurrent = { matchesStream(token, message.sessionId, message.connectionId) },
+                    onRejected = { scope.launch {
+                        if (matchesStream(token, message.sessionId, message.connectionId))
+                            alertDecider.forgetUnspoken(directive.dedupKey, directive.priority, decidedAt)
+                    } }, source = source))
+            }
         } }
 
         override fun onServerError(message: ErrorMessage) { scope.launch {
@@ -335,10 +372,13 @@ class AssistSessionController(
                     return@launch
                 }
                 val ws = activeWebSocket ?: return@launch
-                val sent = runCatching { apiClient.sendFrame(ws, FrameMessage(sessionId = ready.sessionId,
+                val message = FrameMessage(sessionId = ready.sessionId,
                     connectionId = ready.connectionId, seq = ++messageSeq, frameId = UUID.randomUUID().toString(),
                     capturedElapsedMs = frame.capturedElapsedMs, width = frame.width,
-                    height = frame.height, imageJpegB64 = frame.jpegBase64)) }.getOrDefault(false)
+                    height = frame.height, imageJpegB64 = frame.jpegBase64)
+                sentFrameTimes[message.frameId] = frame.capturedElapsedMs
+                while (sentFrameTimes.size > 16) sentFrameTimes.remove(sentFrameTimes.keys.first())
+                val sent = runCatching { apiClient.sendFrame(ws, message) }.getOrDefault(false)
                 if (sent) _state.update { it.copy(framesSent = it.framesSent + 1) }
                 else reconnect(token, owner, "画面发送失败，正在恢复连接")
             } }, onError = { scope.launch {

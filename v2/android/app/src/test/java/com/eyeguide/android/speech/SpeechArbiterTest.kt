@@ -4,15 +4,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RecordingOutput : SpeechOutput {
+    override var onStarted: ((String, Long) -> Unit)? = null
     override var onFinished: ((String) -> Unit)? = null
     override var onInterrupted: ((String) -> Unit)? = null
     val calls = mutableListOf<Pair<String, String>>()
     var stops = 0
+    var accepts = true
     override fun setRate(rate: Float) = Unit
-    override fun speakUtterance(id: String, text: String): Boolean { calls += id to text; return true }
+    override fun speakUtterance(id: String, text: String): Boolean { calls += id to text; return accepts }
     override fun stop() { stops++ }
     override fun release() = Unit
     fun done(id: String = calls.last().first) { onFinished?.invoke(id) }
+    fun started(now: Long, id: String = calls.last().first) { onStarted?.invoke(id, now) }
 }
 
 class SpeechArbiterTest {

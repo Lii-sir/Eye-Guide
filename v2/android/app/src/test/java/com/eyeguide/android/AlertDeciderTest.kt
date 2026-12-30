@@ -10,6 +10,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AlertDeciderTest {
+    @Test fun unspokenRejectionCanRetryButCannotEraseNewerUrgentUpgrade() {
+        val decider = AlertDecider(); decider.resetSession("s1", "c1")
+        assertTrue(decider.evaluate(sampleResult(capturedElapsedMs = 10_000.0), 10_100, 500.0, false).shouldSpeak)
+        assertTrue(decider.evaluate(sampleResult(capturedElapsedMs = 10_000.0, priority = "urgent"), 10_110, 500.0, false).shouldSpeak)
+        decider.forgetUnspoken("obstacle:center", "normal", 10_100)
+        assertFalse(decider.evaluate(sampleResult(capturedElapsedMs = 10_000.0, priority = "urgent"), 10_120, 500.0, false).shouldSpeak)
+        decider.forgetUnspoken("obstacle:center", "urgent", 10_110)
+        assertTrue(decider.evaluate(sampleResult(capturedElapsedMs = 10_000.0, priority = "urgent"), 10_120, 500.0, false).shouldSpeak)
+    }
     private fun sampleResult(
         sessionId: String = "s1",
         connectionId: String = "c1",

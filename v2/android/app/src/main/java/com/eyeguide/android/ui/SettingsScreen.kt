@@ -18,6 +18,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -35,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -68,6 +71,8 @@ fun SettingsScreen(
     onSaveConfig: () -> Unit,
     showDevelopmentCredentials: Boolean,
     authenticationContent: @Composable () -> Unit,
+    onStopAll: () -> Unit,
+    onOpenSpeechDiagnostics: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val isActive = state.lifecycle == AssistLifecycle.STARTING || state.lifecycle == AssistLifecycle.RUNNING
@@ -98,6 +103,11 @@ fun SettingsScreen(
             )
         }
 
+        if (isActive) {
+            Button(onClick = onStopAll, colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("停止全部辅助") }
+        }
         // 账户与登录态
         authenticationContent()
 
@@ -140,6 +150,7 @@ fun SettingsScreen(
                     checked = showCameraPreview,
                     onCheckedChange = onToggleCameraPreview,
                     modifier = Modifier.semantics {
+                        contentDescription = "避障时显示实时画面"
                         stateDescription = if (showCameraPreview) "已开启实时画面" else "已关闭实时画面"
                     },
                 )
@@ -206,13 +217,18 @@ fun SettingsScreen(
                 MetricTile(label = "已收结果", value = state.framesReceivedResults.toString(), modifier = Modifier.weight(1f))
                 MetricTile(label = "过期丢弃", value = state.framesExpiredDropped.toString(), modifier = Modifier.weight(1f))
                 MetricTile(
-                    label = "耗时ms",
+                    label = "服务端ms",
                     value = state.lastProcessingMs?.toInt()?.toString() ?: "—",
                     modifier = Modifier.weight(1f),
                 )
             }
         }
 
+        onOpenSpeechDiagnostics?.let { open ->
+            OutlinedButton(onClick = open, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+                Text("语音检查与时间戳（联调）")
+            }
+        }
         // 开发联调凭据（仅 DEBUG 且未通过浏览器登录时显示）
         if (!isActive && showDevelopmentCredentials) {
             CollapsibleCard(

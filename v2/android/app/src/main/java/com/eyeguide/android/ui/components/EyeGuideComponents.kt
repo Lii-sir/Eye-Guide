@@ -16,6 +16,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -896,6 +899,7 @@ fun EyeGuideBottomNavBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
+                    .selectableGroup()
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -911,10 +915,7 @@ fun EyeGuideBottomNavBar(
                             .weight(1f)
                             .heightIn(min = 58.dp)
                             .clip(RoundedCornerShape(16.dp))
-                            .clickable { onSelect(item.id) }
-                            .semantics {
-                                contentDescription = item.label + if (selected) "，已选中" else ""
-                            },
+                            .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(item.id) }),
                         shape = RoundedCornerShape(16.dp),
                         color = if (selected) {
                             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
