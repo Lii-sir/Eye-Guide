@@ -21,6 +21,14 @@ def require(value):
     return value
 
 
+def validate_database_tls(url):
+    from eyeguide.operations.backup import pg_parameters
+    values = pg_parameters(url)
+    require(values.get("sslmode") == "verify-full")
+    require(values.get("sslrootcert") and Path(values["sslrootcert"]).is_file())
+    return values
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -131,6 +139,8 @@ def preflight(profile, *, check_connections=True):
             check("production_placeholders", lambda: require(all(".invalid" not in value and "CHANGE_ME" not in value
                 for value in (service.issuer, service.jwks_url, service.database_url))),
                 "替换生产示例占位符，不能使用本机测试身份")
+            check("production_database_tls", lambda: validate_database_tls(service.database_url),
+                  "生产PG连接须显式verify-full和受信CA，不降级数据库TLS")
         for name in ("EYEGUIDE_TLS_CERT", "EYEGUIDE_TLS_KEY", "EYEGUIDE_YOLO_WEIGHTS", "EYEGUIDE_BLIND_ROAD_WEIGHTS",
                      "EYEGUIDE_BLIND_ROAD_CONFIG", "EYEGUIDE_PADDLESEG_ROOT", "EYEGUIDE_DEPTH_MODEL_DIR", "EYEGUIDE_DIAGNOSTICS_FILE"):
             if os.environ.get(name):

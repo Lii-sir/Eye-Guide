@@ -1,0 +1,40 @@
+[Unit]
+Description=EyeGuide V2 controlled trial API (one process, two users)
+Wants=network-online.target
+After=network-online.target postgresql.service eyeguide-idp.service
+Requires=postgresql.service eyeguide-idp.service
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=exec
+User=eyeguide
+Group=eyeguide
+SupplementaryGroups=video render
+WorkingDirectory=/srv/eyeguide/current
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStartPre=/srv/eyeguide/current/.venv-runtime/bin/python -B scripts/run_service.py --profile production --config /etc/eyeguide/service.env --check
+ExecStart=/srv/eyeguide/current/.venv-runtime/bin/python -B scripts/run_service.py --profile production --config /etc/eyeguide/service.env
+ExecStartPost=/srv/eyeguide/current/.venv-runtime/bin/python -B scripts/wait_service_ready.py --base-url https://127.0.0.1:8443 --ca /etc/eyeguide/upstream/internal-ca.crt --timeout-seconds 180
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=240
+TimeoutStopSec=45
+KillMode=mixed
+KillSignal=SIGTERM
+UMask=0077
+StateDirectory=eyeguide
+StateDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+# CUDA需要现有/dev/nvidia*；不要启用PrivateDevices=true或自动安装驱动。
+PrivateDevices=false
+NoNewPrivileges=true
+ReadWritePaths=/var/lib/eyeguide
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

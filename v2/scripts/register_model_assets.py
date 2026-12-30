@@ -45,7 +45,7 @@ def register(args):
     import yaml
     from eyeguide.operations.assets import asset_path
     root = args.target.resolve()
-    if not root.is_relative_to((PROJECT/".local").resolve()): raise ValueError("target must be inside V2/.local")
+    validate_target(root, getattr(args, "allow_external_target", False))
     os.environ["EYEGUIDE_ASSET_DIR"] = str(root)
     weights = {"obstacles": args.obstacles, "blind_weights": args.blind_weights}
     manifest = {"format": 1, "weights": {}, "samples": {}, "third_party": {}}
@@ -87,11 +87,27 @@ def register(args):
                       "third_party_python_files": len(files), "original_files_moved_or_rewritten": False}))
 
 
+def validate_target(root, allow_external=False):
+    root = Path(root).resolve()
+    if not root.is_relative_to((PROJECT/".local").resolve()) and not allow_external:
+        raise ValueError("外部生产资产目录须显式指定--allow-external-target")
+    if root == Path(root.anchor) or root == PROJECT or any(root.is_relative_to(path) for path in
+        (PROJECT/"src", PROJECT/"scripts", PROJECT.parent/".git", PROJECT.parent/"v1")):
+        raise ValueError("refuse code, metadata or historical private directory")
+    if root.exists() and any(root.iterdir()):
+        manifest = root/"assets.json"
+        if not manifest.is_file() or json.loads(manifest.read_text(encoding="utf-8")).get("format") != 1:
+            raise ValueError("refuse an existing nonempty directory without owned asset manifest")
+
+
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"): stream.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(description=__doc__)
     for flag in ("obstacles", "blind-weights", "blind-config", "depth-dir", "paddleseg-root"):
         p.add_argument("--"+flag, type=Path, required=True)
     p.add_argument("--target", type=Path, default=PROJECT/".local/assets")
+    p.add_argument("--allow-external-target", action="store_true", help="明确登记到独立生产资产目录；仍不覆盖已有文件")
     p.add_argument("--obstacle-sample", type=Path)
     p.add_argument("--blind-sample", type=Path)
     try: register(p.parse_args())

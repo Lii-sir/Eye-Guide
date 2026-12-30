@@ -1,0 +1,7 @@
+-- 迁移后以业务库所有者执行；新恢复库先由维护者调整对象所有权。
+\set ON_ERROR_STOP on
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO eyeguide_app, eyeguide_backup;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO eyeguide_app;
+REVOKE INSERT, UPDATE, DELETE ON alembic_version FROM eyeguide_app;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO eyeguide_backup;

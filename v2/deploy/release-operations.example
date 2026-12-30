@@ -1,38 +1,38 @@
-# 从仓库根目录操作；完整说明在本地 docs/p4-deployment-backup.md。
-# 依赖：项目独立 Python3.10/3.11；uv sync --locked（安装只在显式选定的项目环境）。
-# 真实三模型按锁启用 --extra vision --extra blind-road --extra depth，并提供兼容Torch/Paddle设备环境。
-# 本轮没有安装依赖/SDK/数据库。V1只读，不作为生产自动依赖。
-# 预检与启动（必须显式 profile；生产配置在仓库外）：
-# python -B v2/scripts/run_service.py --profile local-fake --config v2/deploy/local-service.env.example --check
-# python -B v2/scripts/run_service.py --profile local-fake --config v2/deploy/local-service.env.example
-# python -B v2/scripts/run_service.py --profile production --config /etc/eyeguide/service.env --check
-# python -B v2/scripts/run_service.py --profile production --config /etc/eyeguide/service.env
-# --offline 仅列静态检查，ready_to_launch=false；不允许据此启动生产。
-# 生产迁移独立执行：先停服务/备份，再向维护者选定的目标导入 EYEGUIDE_DATABASE_URL，
-# 用该版本环境执行 python -m alembic -c v2/alembic.ini upgrade head；启动器不会自动迁移。
-# 停止：Ctrl+C/SIGTERM，由 Uvicorn 执行收尾；核对快照停止、连接/资源归零及摘要完成。
-# 备份（命令中不放连接串/密码；同一 --config 可供维护脚本读取）：
-# python -B v2/scripts/database_admin.py --config /etc/eyeguide/service.env backup --output /private/backups/eyeguide-NEW
-# python -B v2/scripts/database_admin.py inspect --backup-dir /private/backups/eyeguide-NEW
-# SQLite：EYEGUIDE_DATABASE_URL 可指向 sqlite+pysqlite:///绝对路径；本机联调文件为 RUN_DIR/demo.sqlite3。
-# python -B v2/scripts/database_admin.py restore --backup-dir /private/backups/eyeguide-NEW --target-sqlite /private/restore/NEW.sqlite
-# PostgreSQL：先提供同主版本 pg_dump/pg_restore（可用 --pg-bin 指定现有目录），并由维护者
-# 设置 EYEGUIDE_RESTORE_ADMIN_URL 指向维护库；不在命令行或仓库中写密码。
-# python -B v2/scripts/database_admin.py restore --backup-dir /private/backups/eyeguide-NEW --new-database eyeguide_restore_trial
-# 恢复只创建新文件/新库；若目标存在、文件坏或迁移版本不符则拒绝。不提供覆盖/强制/自动切换。
-# PostgreSQL 不恢复角色/ACL/所有权；需另查服务账号对新库的最小权限，不能直接换生产 URL。
-# 源备份包含活动租约时，不恢复摄像头/Socket；停旧服务并等源租约失效，现有启动恢复机制处理遗留会话。
-# 校验 includes format/app/code/lock/migration版本、载荷SHA256、表计数/记录摘要；SQLite还做完整性/外键检查。
-# 备份和恢复目标都含私有身份/会话数据，仅可信维护者可读；不含独立模型/TLS私钥/服务器角色。
-# Windows继承目录ACL，POSIX新备份目录0700/恢复文件0600；维护者核对实际权限，勿放静态目录/提交Git。
-# 版本回退：
-# 1 停旧服务并确认实际收尾；保留当前库/配置/发布版本，做一份新的完整备份。
-# 2 在独立发布目录检出已知提交（如43b4800），安装该版本锁定依赖；不改当前分支/历史，不强推。
-# 3 检查旧代码SCHEMA_REVISION；用兼容维护工具 inspect --expected-revision 该版本。
-#   43b4800等旧提交还没有本轮统一脚本，须用其原始Uvicorn factory入口与配置，不能假设有新入口。
-#   当前工具可检查本地已知的历史迁移，但仍须在旧代码候选环境验收；核对旧版缓存写入约定。
-# 4 不同迁移版本时用升级前备份独立恢复，验证记录/服务账号权限；禁止原库自动downgrade。
-# 5 切换配置/数据库必须由维护者明确批准，评估升级后新增数据；本工具不执行这一步。
-# 6 启动选定版本，检查healthz/readyz、已鉴权会话及诊断；失败时停候选服务，恢复原发布/配置，原库仍保留。
-# SQLite及PostgreSQL17.12本机TLS/迁移/中断恢复/独立还原已实测，PG步骤见postgres-validation.example。
-# 远程/托管PG、真实生产TLS/IdP、Android和线上回退仍待验，不以一次性本地实例代替。
+# 独立V2交付：全部命令从解压的V2目录执行，不依赖仓库根或被忽略的本地文档。
+# 单机Linux GPU方案、角色、TLS、systemd与Nginx完整步骤见linux/README.md。
+# 不自动购买资源、开放端口、迁移数据库、恢复覆盖或切换生产配置。
+#
+# 静态检查（不连接网络/加载模型/启服务，deployment_ready始终false）：
+# .venv-runtime/bin/python -B scripts/check_linux_candidate.py
+# 实际服务器准备完毕才用真实配置预检/启动：
+# .venv-runtime/bin/python -B scripts/run_service.py --profile production --config /etc/eyeguide/service.env --check
+# .venv-runtime/bin/python -B scripts/run_service.py --profile production --config /etc/eyeguide/service.env
+# --offline仅列静态缺口，不允许据此启动。模型加载后仍以/readyz为准。
+#
+# 迁移单独在维护窗口执行；私有迁移URL由systemd EnvironmentFile字面读取，不shell source：
+# sudo systemd-run --unit=eyeguide-migration --wait --pipe --collect --property=User=eyeguide-maint --property=EnvironmentFile=/etc/eyeguide/migration.env --property=WorkingDirectory=/srv/eyeguide/current /srv/eyeguide/current/.venv-runtime/bin/python -B -m alembic -c /srv/eyeguide/current/alembic.ini upgrade head
+# 迁移后以库所有者执行linux/postgres-app-grants.sql.example；API只用DML角色，不用迁移所有者。
+#
+# 备份（维护账户私有backup.env，PG17工具；命令行没有连接串/密码）：
+# python -B scripts/database_admin.py --config /etc/eyeguide/backup.env backup --output /private/backups/NEW --pg-bin /usr/lib/postgresql/17/bin
+# python -B scripts/database_admin.py inspect --backup-dir /private/backups/NEW --pg-bin /usr/lib/postgresql/17/bin
+# 已有脚本支持SQLite/PG；不必为新部署重跑旧本机故障/长测。
+# 业务备份包括format/code/lock/migration与记录摘要，不包含IdP库、角色、模型或TLS私钥。
+# 后者须另行由所有者备份并保管。所有备份含私有数据，不放静态下载目录或提交Git。
+#
+# 独立恢复（默认新目标；没有覆盖/强制/自动切换）：
+# python -B scripts/database_admin.py restore --backup-dir /private/backups/NEW --target-sqlite /private/restore/NEW.sqlite
+# python -B scripts/database_admin.py --config /etc/eyeguide/restore.env restore --backup-dir /private/backups/NEW --new-database eyeguide_restore_NEW --pg-bin /usr/lib/postgresql/17/bin
+# PG恢复用临时CREATEDB维护角色的EYEGUIDE_RESTORE_ADMIN_URL，不提升app角色。
+# 恢复后检查完整性/摘要、对象所有权归迁移角色、重新授予app/backup最小权限、撤临时权限。
+# 旧活动租约不会恢复Socket/相机；旧服务停掉并待租约失效后才验证新会话，不能继承旧结果。
+#
+# 安全停止：用户先停止辅助，systemctl stop eyeguide-api；SIGTERM先到主进程，最多45秒收尾。
+# 观察inactive、活动会话/资源归零；进程退出后的健康接口不可达属预期，不当作仍在运行。
+#
+# 回退：停止→备份→新目录安装已知源码/锁→核对该版本SCHEMA_REVISION。
+# 相同迁移才可考虑原库；不同则升级前备份恢复新库，评估新增数据，禁止原库自动downgrade。
+# 同时匹配该版本启动器/systemd/就绪脚本；旧版本没有wait_service_ready.py，不套用本版ExecStartPost。
+# 由负责人批准切换current/资产/私有DB配置，再预检、ready与登录验收；失败恢复旧指针和原库。
+# 不删历史/归档/原库，不强推，不提供自动在线切换开关。
+# 当前只有本地验证证据；LinuxGPU、公网TLS/反代、真实生产IdP与上线回退仍要在目标环境验收。

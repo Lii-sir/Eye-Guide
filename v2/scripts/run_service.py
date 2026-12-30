@@ -51,6 +51,7 @@ def main():
             import uvicorn
             uvicorn.run("eyeguide.entrypoints.api.v2_app:create_app", factory=True, host=result["host"], port=result["port"],
                 workers=1, access_log=False, ws="websockets-sansio", ws_max_size=4_194_304,
+                timeout_graceful_shutdown=10, proxy_headers=False,
                 ssl_certfile=os.environ["EYEGUIDE_TLS_CERT"], ssl_keyfile=os.environ["EYEGUIDE_TLS_KEY"],
                 ssl_keyfile_password=os.environ.get("EYEGUIDE_TLS_KEY_PASSWORD"))
             return 0

@@ -1,0 +1,37 @@
+[Unit]
+Description=EyeGuide controlled trial Keycloak
+Wants=network-online.target
+After=network-online.target postgresql.service
+Requires=postgresql.service
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=exec
+User=eyeguide-idp
+Group=eyeguide-idp
+WorkingDirectory=/opt/eyeguide/keycloak
+Environment=JAVA_HOME=/opt/eyeguide/jdk-21
+Environment="JAVA_OPTS_KC_HEAP=-Xms128m -Xmx768m"
+EnvironmentFile=/etc/eyeguide/idp.env
+ExecStart=/opt/eyeguide/keycloak/bin/kc.sh --config-file=/etc/eyeguide/keycloak.conf start --optimized --import-realm
+ExecStartPost=/srv/eyeguide/current/.venv-runtime/bin/python -B /srv/eyeguide/current/scripts/wait_service_ready.py --base-url https://127.0.0.1:8444 --ca /etc/eyeguide/upstream/internal-ca.crt --issuer https://identity.example.invalid/realms/eyeguide --timeout-seconds 120
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=180
+TimeoutStopSec=45
+KillMode=mixed
+UMask=0077
+StateDirectory=eyeguide-idp
+StateDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+ReadWritePaths=/opt/eyeguide/keycloak/data /var/lib/eyeguide-idp
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

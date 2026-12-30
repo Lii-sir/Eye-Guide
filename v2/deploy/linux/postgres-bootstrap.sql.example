@@ -1,0 +1,23 @@
+-- 只对新空集群由管理员手工执行。已有角色/库时失败，不删除/覆盖。
+-- 口令由\password交互读取，不写源文件、终端历史或命令行。
+\set ON_ERROR_STOP on
+CREATE ROLE eyeguide_migrate LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
+\password eyeguide_migrate
+CREATE ROLE eyeguide_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
+\password eyeguide_app
+CREATE ROLE eyeguide_backup LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
+\password eyeguide_backup
+CREATE ROLE eyeguide_idp LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
+\password eyeguide_idp
+CREATE DATABASE eyeguide OWNER eyeguide_migrate TEMPLATE template0;
+CREATE DATABASE eyeguide_idp OWNER eyeguide_idp TEMPLATE template0;
+REVOKE ALL ON DATABASE eyeguide FROM PUBLIC;
+REVOKE ALL ON DATABASE eyeguide_idp FROM PUBLIC;
+GRANT CONNECT ON DATABASE eyeguide TO eyeguide_app, eyeguide_backup;
+\connect eyeguide
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO eyeguide_app, eyeguide_backup;
+ALTER DEFAULT PRIVILEGES FOR ROLE eyeguide_migrate IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO eyeguide_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE eyeguide_migrate IN SCHEMA public GRANT SELECT ON TABLES TO eyeguide_backup;
+\connect eyeguide_idp
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;

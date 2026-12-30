@@ -1,0 +1,5 @@
+# 保留发行版local Unix socket/peer管理员规则；不要整文件覆盖，放在已有宽松host规则之前。
+hostssl eyeguide eyeguide_migrate,eyeguide_app,eyeguide_backup 127.0.0.1/32 scram-sha-256
+hostssl eyeguide_idp eyeguide_idp 127.0.0.1/32 scram-sha-256
+host all all 0.0.0.0/0 reject
+host all all ::/0 reject

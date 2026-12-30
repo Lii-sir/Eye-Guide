@@ -1,15 +1,18 @@
 # 生产示例；不是本机start-dev配置。复制到私有部署目录并由维护者替换占位符。
 # 发行物/JDK版本来源与校验见oidc-login.example；此文件没有口令、客户端密钥或签名私钥。
 db=postgres
-db-url=jdbc:postgresql://db.example.invalid:5432/eyeguide_idp?sslmode=verify-full&sslrootcert=/etc/eyeguide/idp-db-ca.crt
+db-url=jdbc:postgresql://127.0.0.1:5432/eyeguide_idp?sslmode=verify-full&sslrootcert=/etc/eyeguide/upstream/internal-ca.crt
 # KC_DB_USERNAME、KC_DB_PASSWORD由受控环境/秘密管理注入；不要放进Git/命令行。
 # IdP使用独立数据库与角色，不复用EyeGuide业务库。
 http-host=127.0.0.1
 http-enabled=false
 https-port=8444
 hostname=https://identity.example.invalid
-https-certificate-file=/etc/eyeguide/idp/fullchain.pem
-https-certificate-key-file=/etc/eyeguide/idp/private.key
-log-level=info
+https-certificate-file=/etc/eyeguide/upstream/idp.crt
+https-certificate-key-file=/etc/eyeguide/upstream/idp.key
+proxy-headers=xforwarded
+proxy-trusted-addresses=127.0.0.1/32
+cache=local
+log-level=warn
 http-access-log-enabled=false
 # 不用start-dev/H2作生产；入口TLS/代理/真实域名、数据库、管理员配置由维护者明确部署。

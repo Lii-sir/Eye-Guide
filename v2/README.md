@@ -65,6 +65,8 @@ PaddleSeg是Apache-2.0第三方依赖，不是旧版EyeGuide代码。当前核�
 
 预检不自动迁移或覆盖数据库。迁移、备份/独立目标恢复和回退见 [操作说明](deploy/release-operations.example)。组合PG/Keycloak候选见 [候选说明](deploy/candidate-operator.example)，所有工具和运行数据均在V2自己的.local边界，不依赖历史项目。
 
+从独立源码包部署到单机Linux GPU服务器，使用[受控试用部署方案](deploy/linux/README.md)：包含Nginx双域名TLS/WSS、systemd就绪门控、PG/IdP角色、外部模型资产登记与回退。不依赖本地docs或Windows准备脚本；当前只验证模板，真实服务器/域名/证书仍需所有者提供。
+
 ## 验证与交付
 
 - HTTP/WSS 2.0契约在 `contracts/`，由 `python -m eyeguide.contracts.export`生成；旧未鉴权原型API和V1消息夹具已经退役。

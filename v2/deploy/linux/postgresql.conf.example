@@ -1,0 +1,13 @@
+# 仅用于新单机PG17候选，由维护者合并；不自动覆盖现有集群。
+listen_addresses = '127.0.0.1'
+port = 5432
+max_connections = 60
+shared_buffers = '256MB'
+password_encryption = 'scram-sha-256'
+ssl = on
+ssl_cert_file = '/etc/eyeguide/postgres/server.crt'
+ssl_key_file = '/etc/eyeguide/postgres/server.key'
+log_statement = 'none'
+log_min_error_statement = 'panic'
+log_connections = off
+log_disconnections = off

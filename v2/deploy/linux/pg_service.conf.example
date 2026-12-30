@@ -1,0 +1,9 @@
+# 维护者私有pg_service.conf（0600），PGSERVICEFILE仅给当前维护进程。
+# 密码放受限.pgpass/PGPASSFILE；不要放命令行或Git。
+[eyeguide_migrate]
+host=127.0.0.1
+port=5432
+dbname=eyeguide
+user=eyeguide_migrate
+sslmode=verify-full
+sslrootcert=/etc/eyeguide/upstream/internal-ca.crt

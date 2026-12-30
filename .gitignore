@@ -39,6 +39,7 @@
 !/v2/deploy/**/*.yml
 !/v2/deploy/**/*.conf
 !/v2/deploy/**/*.example
+!/v2/deploy/**/README.md
 
 !/v2/android/
 /v2/android/**
