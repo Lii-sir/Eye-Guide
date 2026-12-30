@@ -1,3 +1,6 @@
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -27,6 +30,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            manifestPlaceholders["eyeguideDebugNetworkSecurityConfig"] = "@xml/debug_network_security_config"
+        }
         release {
             isMinifyEnabled = false
         }
@@ -42,6 +48,62 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+}
+
+/** 显式本机联调才生成公开CA资源；与系统证书安装、release变体完全分开。 */
+abstract class PrepareCandidateDebugCa : DefaultTask() {
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE)
+    abstract val apiCa: RegularFileProperty
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE)
+    abstract val idpCa: RegularFileProperty
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction fun prepare() {
+        val output = outputDirectory.get().asFile
+        val raw = output.resolve("raw").apply { mkdirs() }
+        listOf("api" to apiCa, "idp" to idpCa).forEach { (name, input) ->
+            val certificate = input.get().asFile.inputStream().use {
+                CertificateFactory.getInstance("X.509").generateCertificate(it) as X509Certificate
+            }
+            certificate.checkValidity()
+            require(certificate.basicConstraints >= 0) { "Expected a valid candidate CA" }
+            // 重新序列化为DER，只能写出公开证书，绝不复制合并文件中的私钥或其他内容。
+            raw.resolve("eyeguide_local_${name}_ca.der").writeBytes(certificate.encoded)
+        }
+        output.resolve("xml").apply { mkdirs() }.resolve("debug_candidate_network_security_config.xml").writeText("""
+            <network-security-config>
+                <base-config cleartextTrafficPermitted="false" />
+                <domain-config>
+                    <domain includeSubdomains="false">localhost</domain>
+                    <trust-anchors>
+                        <certificates src="system" />
+                        <certificates src="@raw/eyeguide_local_api_ca" />
+                        <certificates src="@raw/eyeguide_local_idp_ca" />
+                    </trust-anchors>
+                </domain-config>
+            </network-security-config>
+        """.trimIndent())
+    }
+}
+
+providers.gradleProperty("eyeguideDebugCandidate").orNull?.let { value ->
+    require(value.isNotBlank()) { "eyeguideDebugCandidate requires a project-local candidate directory" }
+    val candidate = rootProject.file(value).canonicalFile
+    val allowed = rootProject.projectDir.parentFile.resolve(".local/candidates").canonicalFile
+    require(candidate.toPath().startsWith(allowed.toPath()) && candidate.resolve("candidate.json").isFile) {
+        "eyeguideDebugCandidate must name an existing project-local candidate"
+    }
+    val prepare = tasks.register<PrepareCandidateDebugCa>("prepareCandidateDebugCa") {
+        apiCa.set(candidate.resolve("api/ca.crt"))
+        idpCa.set(candidate.resolve("idp/ca.crt"))
+        outputDirectory.set(layout.buildDirectory.dir("generated/candidateDebugCa"))
+    }
+    android.buildTypes.getByName("debug").manifestPlaceholders["eyeguideDebugNetworkSecurityConfig"] =
+        "@xml/debug_candidate_network_security_config"
+    androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->
+        variant.sources.res?.addGeneratedSourceDirectory(prepare, PrepareCandidateDebugCa::outputDirectory)
     }
 }
 

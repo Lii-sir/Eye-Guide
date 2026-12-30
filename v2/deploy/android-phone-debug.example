@@ -78,4 +78,15 @@
 # 禁止通过跳过校验处理。BACKEND_TLS_FAILED表示正式API的TLS失败，须核对api-ca.crt；
 # BACKEND_HTTP_REJECTED/SCHEMA_INVALID/VERIFY_FAILED区分HTTP拒绝、协议不符或其他后端验证失败。
 # 必须核对手机安装的APK摘要；仅复制新版文件、Chrome成功返回或后端ready都不算正式登录成功。
+#
+# AppAuth成功但BACKEND_TLS_FAILED时，可明确选择当前候选的公开CA生成专用Debug APK：
+# 在v2/android目录沿用上面的JAVA_HOME/缓存配置，然后运行（PowerShell必须引号包住-P参数）：
+# .\gradlew.bat :app:assembleDebug :app:processReleaseMainManifest '-PeyeguideDebugCandidate=../.local/candidates/PHONE-NEW' --no-daemon --console=plain
+# 仅接受v2/.local/candidates中的既有目录；检查两份CA有效期/CA约束，再重新序列化成公开DER资源。
+# 通过AGP的debug生成资源接口打包，域名仅localhost且不含子域；系统CA照常保留，不添加trust-all。
+# 未提供该参数时仍用原Debug用户CA配置；Release不引用候选CA配置，也不加入两份生成资源。
+# APK/生成资源只留本机，禁止提交到Git；CA过期须重新准备候选/构建，不能跳过有效期或主机名校验。
+# 用户经正常系统安装流程覆盖安装；本次专用文件名EyeGuide-local-ca.apk与诊断版debug文件区分。
+# Chrome等外部浏览器仍遵循自己的证书信任设置；本项只解决本App对指定本机服务的开发信任。
+# 主清单补充Android 11+的TTS_SERVICE查询，参考https://developer.android.com/reference/android/speech/tts/TextToSpeech。
 # Key、用户认证密钥、证书私钥、APK、SDK/JDK二进制、设备数据、测试日志全部禁止入Git。
