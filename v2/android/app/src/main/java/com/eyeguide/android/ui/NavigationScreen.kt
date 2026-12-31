@@ -1,7 +1,6 @@
 package com.eyeguide.android.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -99,6 +99,19 @@ fun NavigationScreen(
 ) {
     val haptics = LocalHapticFeedback.current
     var showAutomaticConsent by remember { mutableStateOf(false) }
+    var searchOrigin by remember { mutableStateOf<Boolean?>(null) }
+    // 进入预览/开始导航时回到内容顶部，不继承选点阶段的滚动位置。
+    val pageScroll = key(state.route?.routeId, state.active) { rememberScrollState() }
+
+    searchOrigin?.takeIf { state.route == null }?.let { origin ->
+        key(origin) {
+            PlacePickerDialog(origin, state, onCity, onQuery, onSearch,
+                onConfirm = { place ->
+                    onSelect(origin, place)
+                    searchOrigin = if (origin && state.destination == null) false else null
+                }, onClose = { searchOrigin = null })
+        }
+    }
 
     if (showAutomaticConsent) {
         AlertDialog(
@@ -176,13 +189,19 @@ fun NavigationScreen(
                             tone = if (assistRunning) StatusTone.SAFE else StatusTone.NEUTRAL,
                             pulsing = assistRunning,
                         )
+                        IconButton(onClick = onMute, modifier = Modifier.size(48.dp).semantics {
+                            contentDescription = if (muted) "开启全部语音提示" else "静音全部语音提示"
+                            stateDescription = if (muted) "已静音" else "声音已开启"
+                        }) {
+                            Icon(if (muted) EyeGuideIcons.VolumeOff else EyeGuideIcons.VolumeOn, contentDescription = null)
+                        }
                     }
                     HorizontalDivider(color = EyeGuideTheme.colors.subtleDivider)
                 }
             }
         },
         bottomBar = {
-            // 精简为 2 行高效率拇指区：1 行主 CTA + 1 行快捷控制（静音 / 结束 / 停止全部）。
+            // 高频操作固定在底部；声音开关移到顶部，避免三个长按钮挤在同一行。
             BottomActionBarContainer(includeNavBarPadding = !embeddedInTabs) {
                 when {
                     state.needsSync -> Button(
@@ -234,7 +253,8 @@ fun NavigationScreen(
                         ) {
                             Icon(EyeGuideIcons.Check, contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("完成当前步", style = MaterialTheme.typography.titleMedium)
+                            Text(if (state.route?.let { it.currentStepIndex == it.steps.lastIndex } == true)
+                                "完成最后一步" else "下一步", style = MaterialTheme.typography.titleMedium)
                         }
                         FilledTonalButton(
                             onClick = {
@@ -266,7 +286,7 @@ fun NavigationScreen(
                     ) {
                         Icon(EyeGuideIcons.Navigation, contentDescription = null, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("确认起终点，开始手动导航", style = MaterialTheme.typography.titleMedium)
+                        Text("确认并开始导航", style = MaterialTheme.typography.titleMedium)
                     }
 
                     state.route == null -> Button(
@@ -298,71 +318,44 @@ fun NavigationScreen(
                     }
                 }
 
-                // 紧凑次级控制行（三等分，文案简练，小屏手机绝不换行错位）
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onMute()
-                        },
-                        shape = MaterialTheme.shapes.medium,
-                        border = BorderStroke(
-                            width = if (muted) 2.dp else 1.dp,
-                            color = if (muted) EyeGuideTheme.colors.caution else MaterialTheme.colorScheme.outline,
-                        ),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = if (muted) EyeGuideTheme.colors.cautionContainer else MaterialTheme.colorScheme.surface,
-                            contentColor = if (muted) EyeGuideTheme.colors.onCautionContainer else MaterialTheme.colorScheme.onSurface,
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 50.dp)
-                            .semantics {
-                                stateDescription = if (muted) "全部提示已静音" else "声音已开启"
+                if (state.route != null || state.busy || assistRunning) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (state.route != null || state.busy) {
+                            OutlinedButton(
+                                onClick = onCancel,
+                                shape = MaterialTheme.shapes.medium,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 50.dp),
+                            ) {
+                                Text(
+                                    text = if (state.busy) "取消操作" else "结束导航",
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onStopAll()
                             },
-                    ) {
-                        Icon(
-                            imageVector = if (muted) EyeGuideIcons.VolumeOff else EyeGuideIcons.VolumeOn,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (muted) "取消静音" else "静音", style = MaterialTheme.typography.labelLarge)
-                    }
-
-                    OutlinedButton(
-                        onClick = onCancel,
-                        shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 50.dp),
-                    ) {
-                        Text(
-                            text = if (state.busy) "取消操作" else "结束导航",
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                    }
-
-                    Button(
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onStopAll()
-                        },
-                        shape = MaterialTheme.shapes.medium,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError,
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 50.dp),
-                    ) {
-                        Icon(EyeGuideIcons.Stop, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("停止全部", style = MaterialTheme.typography.labelLarge)
+                            shape = MaterialTheme.shapes.medium,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 50.dp),
+                        ) {
+                            Icon(EyeGuideIcons.Stop, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("停止全部辅助", style = MaterialTheme.typography.labelLarge)
+                        }
                     }
                 }
             }
@@ -372,7 +365,7 @@ fun NavigationScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(pageScroll)
                 .padding(horizontal = 18.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -385,128 +378,68 @@ fun NavigationScreen(
                 )
             }
 
-            // 简洁状态栏 + 联动开启避障
-            EyeGuideCard {
-                Text(
-                    text = state.message,
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                )
-                if (state.busy) {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(999.dp)),
-                        color = MaterialTheme.colorScheme.primary,
+            // 正常状态不再重复铺满已选地点摘要；异常/同步提示仍放在显眼位置。
+            if (state.busy || state.error != null || state.needsSync || state.resumeRequired || state.status?.configured != true) {
+                EyeGuideCard {
+                    Text(
+                        text = state.message,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     )
-                }
-                state.error?.let { err ->
-                    BannerNotice(
-                        title = "操作提示",
-                        text = err,
-                        tone = StatusTone.DANGER,
-                        icon = EyeGuideIcons.Warning,
-                        politeLiveRegion = true,
-                        actionLabel = if (state.needsSync) "同步当前路线" else "重试",
-                        onAction = if (!state.busy) onRetry else null,
-                    )
-                }
-                if (!assistRunning) {
-                    HorizontalDivider(color = EyeGuideTheme.colors.subtleDivider)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "避障：$assistStatus",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
+                    if (state.busy) {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(999.dp)),
+                            color = MaterialTheme.colorScheme.primary,
                         )
-                        FilledTonalButton(
-                            onClick = onStartAssist,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.heightIn(min = 44.dp),
-                        ) {
-                            Icon(EyeGuideIcons.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("开启避障", style = MaterialTheme.typography.labelLarge)
-                        }
+                    }
+                    state.error?.let { err ->
+                        BannerNotice(
+                            title = "操作提示",
+                            text = err,
+                            tone = StatusTone.DANGER,
+                            icon = EyeGuideIcons.Warning,
+                            politeLiveRegion = true,
+                            actionLabel = if (state.needsSync) "同步当前路线" else "重试",
+                            onAction = if (!state.busy) onRetry else null,
+                        )
                     }
                 }
             }
 
             val route = state.route
             if (route == null) {
-                LocationCard(state, onRefreshLocation, onLocationSettings, onAppSettings)
-
                 EyeGuideCard {
                     Text(
                         text = "规划步行路线",
                         style = MaterialTheme.typography.titleLarge,
                         modifier = Modifier.semantics { heading() },
                     )
-                    OutlinedTextField(
-                        value = state.city,
-                        onValueChange = onCity,
-                        enabled = !state.busy,
-                        label = { Text("城市或城市代码") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    HorizontalDivider(color = EyeGuideTheme.colors.subtleDivider)
-
-                    // 起点区
-                    StepSectionHeader(number = "1", title = "选择起点")
-                    if (state.useDeviceOrigin) {
-                        BannerNotice(
-                            title = "已选用设备定位",
-                            text = "规划时发送 WGS84 坐标、采集时间和精度。",
-                            tone = StatusTone.SAFE,
-                            icon = EyeGuideIcons.LocationPin,
-                        )
-                        OutlinedButton(
-                            onClick = onManualOrigin,
-                            shape = MaterialTheme.shapes.medium,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 50.dp),
-                        ) { Text("改用手动起点") }
-                    } else {
-                        SelectedPlaceChip(
-                            label = "起点",
-                            value = state.origin?.name,
-                            emptyHint = "尚未选择起点",
-                        )
-                        SearchField(true, state.originQuery, state.originCandidates, state.busy, onQuery, onSearch, onSelect)
-                        OutlinedButton(
-                            onClick = onUseLocation,
-                            enabled = state.status?.isDemo == false && !state.busy,
-                            shape = MaterialTheme.shapes.medium,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 50.dp),
-                        ) {
+                    Text("点选起终点，核对后预览路线；城市在搜索面板中修改。", style = MaterialTheme.typography.bodyMedium)
+                    PlaceSelectionButton("起点", if (state.useDeviceOrigin) "当前位置" else state.origin?.name,
+                        if (state.useDeviceOrigin) "点击改用手动起点" else state.origin?.let { "${it.typeLabel} · ${it.areaLabel}" },
+                        enabled = !state.busy, onClick = {
+                            if (state.useDeviceOrigin) onManualOrigin()
+                            searchOrigin = true
+                        })
+                    PlaceSelectionButton("目的地", state.destination?.name,
+                        state.destination?.let { "${it.typeLabel} · ${it.areaLabel}" },
+                        enabled = !state.busy, onClick = { searchOrigin = false })
+                    if (!state.useDeviceOrigin && state.status?.isDemo == false) {
+                        TextButton(onClick = onUseLocation, enabled = !state.busy, modifier = Modifier.heightIn(min = 48.dp)) {
                             Icon(EyeGuideIcons.LocationPin, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("使用当前位置为起点")
+                            Text("改用当前位置作为起点")
                         }
                     }
-
-                    HorizontalDivider(color = EyeGuideTheme.colors.subtleDivider)
-
-                    // 目的地区
-                    StepSectionHeader(number = "2", title = "选择目的地")
-                    SelectedPlaceChip(
-                        label = "目的地",
-                        value = state.destination?.name,
-                        emptyHint = "尚未选择目的地",
-                    )
-                    SearchField(false, state.destinationQuery, state.destinationCandidates, state.busy, onQuery, onSearch, onSelect)
+                    if (!state.canPlan) Text(when {
+                        state.destination == null -> "还需选择目的地"
+                        state.useDeviceOrigin -> "请刷新起点定位后预览"
+                        else -> "还需选择起点"
+                    }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                if (state.useDeviceOrigin) LocationCard(state, onRefreshLocation, onLocationSettings, onAppSettings)
 
                 Text(
                     text = "路线仅供辅助参考，不代表前方安全可通行；默认手动确认步骤，最后一步始终由你核对。",
@@ -610,6 +543,8 @@ fun NavigationScreen(
                         text = "${route.originLabel} → ${route.destinationLabel}",
                         style = MaterialTheme.typography.titleMedium,
                     )
+                    route.originPlace?.let { Text("起点：${it.details}", style = MaterialTheme.typography.bodyMedium) }
+                    route.destinationPlace?.let { Text("目的地：${it.details}", style = MaterialTheme.typography.bodyMedium) }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -628,7 +563,7 @@ fun NavigationScreen(
                             modifier = Modifier.semantics { heading() },
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            route.steps.take(if (expanded) route.steps.size else 5).forEachIndexed { index, step ->
+                            route.steps.take(if (expanded) route.steps.size else 1).forEachIndexed { index, step ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -661,7 +596,7 @@ fun NavigationScreen(
                                 }
                             }
                         }
-                        if (route.steps.size > 5) {
+                        if (route.steps.size > 1) {
                             TextButton(
                                 onClick = { expanded = !expanded },
                                 modifier = Modifier.fillMaxWidth(),
@@ -735,7 +670,16 @@ fun NavigationScreen(
                     }
                 }
 
-                LocationCard(state, onRefreshLocation, onLocationSettings, onAppSettings)
+                if (state.useDeviceOrigin) LocationCard(state, onRefreshLocation, onLocationSettings, onAppSettings)
+            }
+
+            if (!assistRunning) {
+                OutlinedButton(onClick = onStartAssist, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Icon(EyeGuideIcons.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("开启相机避障（可选）")
+                }
+                Text("避障：$assistStatus", style = MaterialTheme.typography.bodySmall)
             }
 
             Spacer(Modifier.height(4.dp))
@@ -743,138 +687,16 @@ fun NavigationScreen(
     }
 }
 
+/** 整行均可点击，已选地点保留类型和地区，避免在小屏上反复找“修改”按钮。 */
 @Composable
-private fun StepSectionHeader(number: String, title: String) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(24.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primary),
-        ) {
-            Text(
-                text = number,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onPrimary,
-            )
-        }
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.semantics { heading() },
-        )
-    }
-}
-
-@Composable
-private fun SelectedPlaceChip(
-    label: String,
-    value: String?,
-    emptyHint: String,
-) {
-    val selected = value != null
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) EyeGuideTheme.colors.safeContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-        border = BorderStroke(
-            1.dp,
-            if (selected) EyeGuideTheme.colors.safe.copy(alpha = 0.4f) else EyeGuideTheme.colors.cardBorder,
-        ),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                imageVector = if (selected) EyeGuideIcons.Check else EyeGuideIcons.LocationPin,
-                contentDescription = null,
-                tint = if (selected) EyeGuideTheme.colors.safe else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = if (selected) "已选$label：$value" else emptyHint,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                ),
-                color = if (selected) EyeGuideTheme.colors.onSafeContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@Composable
-private fun SearchField(
-    origin: Boolean,
-    query: String,
-    candidates: List<MapPlace>,
-    busy: Boolean,
-    onQuery: (Boolean, String) -> Unit,
-    onSearch: (Boolean) -> Unit,
-    onSelect: (Boolean, MapPlace) -> Unit,
-) {
-    val name = if (origin) "起点" else "目的地"
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        OutlinedTextField(
-            value = query,
-            onValueChange = { onQuery(origin, it) },
-            enabled = !busy,
-            label = { Text("${name}关键词") },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.weight(1f),
-        )
-        FilledTonalButton(
-            onClick = { onSearch(origin) },
-            enabled = !busy && query.isNotBlank(),
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-                .heightIn(min = 56.dp)
-                .padding(top = 6.dp),
-        ) {
-            Icon(
-                imageVector = EyeGuideIcons.Search,
-                contentDescription = "搜索$name",
-                modifier = Modifier.size(20.dp),
-            )
-        }
-    }
-
-    candidates.forEach { place ->
-        OutlinedButton(
-            onClick = { onSelect(origin, place) },
-            enabled = !busy,
-            shape = MaterialTheme.shapes.medium,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 60.dp)
-                .semantics(mergeDescendants = true) {},
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = place.name,
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Text(
-                    text = place.address,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+private fun PlaceSelectionButton(label: String, value: String?, detail: String?, enabled: Boolean, onClick: () -> Unit) {
+    OutlinedButton(onClick = onClick, enabled = enabled, shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 76.dp).semantics(mergeDescendants = true) {}) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(value ?: "点击选择$label", style = MaterialTheme.typography.titleMedium)
+            detail?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            if (value != null) Text("点击更换", style = MaterialTheme.typography.labelMedium)
         }
     }
 }
